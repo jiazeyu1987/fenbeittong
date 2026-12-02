@@ -1078,12 +1078,14 @@ async function readKingdeeReceiptTypes(config, authSession) {
   return types;
 }
 
-async function findKingdeeReceipt(config, authSession, receipt, savedId = '') {
+async function findKingdeeReceipt(config, authSession, receipt, { savedId = '', searchAllOrganizations = false } = {}) {
   const { model, orgNumber } = receipt;
   const fields = Object.keys(model);
+  const invoiceFilter = `FIVNUMBER = ${kingdeeFilterText(model.FIVNUMBER)}`;
   const filter = positiveId(savedId)
     ? `FID = ${kingdeeFilterText(savedId)}`
-    : `FIVNUMBER = ${kingdeeFilterText(model.FIVNUMBER)} AND FSOURCEORGID.FNumber = ${kingdeeFilterText(orgNumber)}`;
+    : searchAllOrganizations ? invoiceFilter
+      : `${invoiceFilter} AND FSOURCEORGID.FNumber = ${kingdeeFilterText(orgNumber)}`;
   const response = await postKingdeeJsonWrapper(config, BILL_QUERY_PATH, {
     data: JSON.stringify({
       FormId: RECEIPT_FORM_ID,
@@ -1096,8 +1098,17 @@ async function findKingdeeReceipt(config, authSession, receipt, savedId = '') {
   if (!response.ok || !Array.isArray(rows) || rows.some((row) => !Array.isArray(row) || !positiveId(row[0]))) {
     throw dependencyError('KINGDEE_RECEIPT_QUERY_FAILED', '金蝶收票单查询失败，请检查接口权限。');
   }
-  const matches = rows.filter((row) => (!savedId || sameText(row[0], savedId)) && sameText(row[1], orgNumber)
+  const sameInvoice = rows.filter((row) => (!savedId || sameText(row[0], savedId))
     && sameText(row[2], model.FIVCODE) && sameText(row[3], model.FIVNUMBER));
+  const matches = sameInvoice.filter((row) => sameText(row[1], orgNumber));
+  if (searchAllOrganizations && !matches.length && sameInvoice.length) {
+    const receiptOrganizations = [...new Set(sameInvoice.map((row) => String(row[1] ?? '').trim() || '未分配'))];
+    throw dependencyError(
+      'KINGDEE_RECEIPT_ORG_MISMATCH',
+      `发票 ${model.FIVNUMBER} 已存在，收票组织为 ${receiptOrganizations.join('、')}，报销组织为 ${orgNumber}。请核对收票组织后重试。`,
+      { invoiceNumber: model.FIVNUMBER, receiptOrganizations, orgNumber }
+    );
+  }
   if (matches.length === 0) return '';
   if (matches.length > 1 || fields.some((field, index) => {
     const expected = model[field];
@@ -1138,10 +1149,22 @@ async function ensureKingdeeReceipt(config, authSession, receipt) {
       })
     }, authSession);
     const body = await response.json();
-    if (!response.ok || !body?.Result?.ResponseStatus?.IsSuccess) {
+    const status = body?.Result?.ResponseStatus;
+    if (!response.ok || !status?.IsSuccess) {
+      const duplicate = Array.isArray(status?.Errors) && status.Errors.some(({ Message }) =>
+        typeof Message === 'string' && ['发票代码', '发票号码', '唯一'].every((text) => Message.includes(text)));
+      if (duplicate) {
+        const id = await retryFindKingdeeReceipt(config, authSession, receipt, { searchAllOrganizations: true });
+        if (id) return id;
+        throw dependencyError(
+          'KINGDEE_RECEIPT_DUPLICATE_NOT_VISIBLE',
+          `金蝶提示发票 ${model.FIVNUMBER} 已存在，但当前账号未查到相同代码和号码的收票单。请核对收票组织、票面编码和查询权限。`,
+          { invoiceNumber: model.FIVNUMBER, orgNumber }
+        );
+      }
       throw dependencyError(
         'KINGDEE_RECEIPT_SAVE_FAILED',
-        `金蝶收票单 ${model.FIVNUMBER} 保存失败：${statusMessage(body?.Result?.ResponseStatus) || response.status}`
+        `金蝶收票单 ${model.FIVNUMBER} 保存失败：${statusMessage(status) || response.status}`
       );
     }
     return readBackKingdeeReceipt(config, authSession, receipt, saveIdentifiers(body).erpFid);
@@ -1156,16 +1179,22 @@ async function ensureKingdeeReceipt(config, authSession, receipt) {
 
 async function readBackKingdeeReceipt(config, authSession, receipt, savedId) {
   const receiptId = positiveId(savedId) ? String(savedId) : '';
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    if (attempt > 0) await retryDelay(attempt);
-    const id = await findKingdeeReceipt(config, authSession, receipt, receiptId);
-    if (id) return id;
-  }
+  const id = await retryFindKingdeeReceipt(config, authSession, receipt, { savedId: receiptId });
+  if (id) return id;
   throw dependencyError(
     'KINGDEE_RECEIPT_READBACK_FAILED',
     `发票 ${receipt.model.FIVNUMBER} 的收票单已提交保存，但暂未查到可核验的记录。`,
     { invoiceNumber: receipt.model.FIVNUMBER, receiptId }
   );
+}
+
+async function retryFindKingdeeReceipt(config, authSession, receipt, lookup) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    if (attempt > 0) await retryDelay(attempt);
+    const id = await findKingdeeReceipt(config, authSession, receipt, lookup);
+    if (id) return id;
+  }
+  return '';
 }
 
 function kingdeeFilterText(value) {

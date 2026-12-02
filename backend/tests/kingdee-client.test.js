@@ -892,6 +892,80 @@ test('requires individual receipts, leaves a missing buyer blank and resolves th
   }
 });
 
+test('recovers an existing receipt after the uniqueness error only when its organization and invoice fields match', async () => {
+  const restore = forceKingdeeEnv({ KINGDEE_RECEIPT_INVOICE_TYPES: '{"TEST-TYPE":"26"}' });
+  const previousFetch = globalThis.fetch;
+  const status = { IsSuccess: true };
+  const payload = { Model: { FBillNo: 'TEST-DUPLICATE', FOrgID: { FNumber: '886' }, FExpAmountSum: 100 } };
+  const options = { receiptInvoices: [{
+    code: 'TEST-CODE', number: 'TEST-NUMBER', typeCode: 'TEST-TYPE', issuedDate: '2026-10-23',
+    sellerName: '测试销方', taxAmount: 0, excludingTaxAmount: 100, totalAmount: 100
+  }] };
+  let receiptOrganization;
+  let amountDifference;
+  let receiptAttempts;
+  let submittedReceipt;
+  let savedReimbursement;
+  globalThis.fetch = async (url, request = {}) => {
+    const path = String(url);
+    if (path.includes('ValidateUser')) return jsonResponse({ LoginResultType: 1 }, { 'Set-Cookie': 'session=test' });
+    if (path.includes('SwitchOrg')) return jsonResponse({ Result: { ResponseStatus: status } });
+    const wrapper = JSON.parse(String(request.body));
+    const data = JSON.parse(wrapper.data);
+    if (path.includes('ExecuteBillQuery')) {
+      if (data.FormId !== 'IV_ReceivedInvoice' || data.FilterString.includes('FSOURCEORGID.FNumber =')) {
+        return jsonResponse([]);
+      }
+      assert.ok(submittedReceipt, 'the broader lookup must follow the unique-constraint response');
+      const fields = data.FieldKeys.split(',').slice(2);
+      const existing = { ...submittedReceipt, FSUMALLAMOUNT: submittedReceipt.FSUMALLAMOUNT + amountDifference };
+      return jsonResponse([[101, receiptOrganization, ...fields.map((field) => existing[field])]]);
+    }
+    if (path.includes('DynamicFormService.Save')) {
+      if (wrapper.formid === 'IV_ReceivedInvoice') {
+        receiptAttempts += 1;
+        submittedReceipt = data.Model;
+        return jsonResponse({ Result: { ResponseStatus: {
+          IsSuccess: false, Errors: [{ Message: '发票代码+发票号码唯一' }]
+        } } });
+      }
+      assert.deepEqual(data.Model.FRecInvInfo, [{ FRecInv: { FID: 101 } }]);
+      savedReimbursement = data.Model;
+      return jsonResponse({ Result: { ResponseStatus: status, Id: 102, Number: data.Model.FBillNo } });
+    }
+    if (path.includes('DynamicFormService.View')) {
+      return jsonResponse({ Result: { ResponseStatus: status, Result: {
+        ...savedReimbursement, FID: 102, RecInvInfo: [{ RecInv_Id: 101 }]
+      } } });
+    }
+    throw new Error(`unexpected test operation: ${path}`);
+  };
+  try {
+    for (const scenario of [
+      { org: '881', amount: 0, error: 'KINGDEE_RECEIPT_ORG_MISMATCH' },
+      { org: '886', amount: 1, error: 'KINGDEE_RECEIPT_CONFLICT' },
+      { org: '886', amount: 0 }
+    ]) {
+      receiptOrganization = scenario.org;
+      amountDifference = scenario.amount;
+      receiptAttempts = 0;
+      submittedReceipt = undefined;
+      savedReimbursement = undefined;
+      const save = saveKingdeeExpenseReimbursement(payload, options);
+      if (scenario.error) {
+        await assert.rejects(save, { code: scenario.error });
+        assert.equal(savedReimbursement, undefined);
+      } else {
+        assert.equal((await save).erpFid, '102');
+      }
+      assert.equal(receiptAttempts, 1);
+    }
+  } finally {
+    globalThis.fetch = previousFetch;
+    restore();
+  }
+});
+
 test('saves a reimbursement with combined invoice numbers and recovers an identical original without another write', async () => {
   const restore = forceKingdeeEnv();
   const previousFetch = globalThis.fetch;
