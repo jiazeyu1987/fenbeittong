@@ -440,7 +440,7 @@ function resolveInput(request) {
   const synced = sourceId ? findSyncedDocument(sourceId) : null;
   // An open workbench tab can still send the mappings it loaded before a configuration change.
   const input = synced?.sourceMode === 'real'
-    ? { ...request, config: getConfig() || request.config }
+    ? { ...request, config: getConfig({ tenantKey: synced.tenantKey, fallback: request.config }) }
     : request;
   if (synced?.sourceType === 'ONLINE_MONTHLY_BILL') {
     return buildOnlineMonthlyGroupInput(input, synced);

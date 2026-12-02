@@ -16,6 +16,7 @@ import {
   findPreparedRecord,
   getConfig,
   getKingdeeAccountSelection,
+  getIntegrationSelection,
   getIntegrationSettings,
   listFenbeitongRequesterCatalog,
   listOperationLogs,
@@ -97,7 +98,7 @@ export async function handleApi(request, response, { standalone = false } = {}) 
       return sendJson(response, 200, { success: true, data: await runSchedulerOnce('manual') });
     }
     if (request.method === 'GET' && url.pathname === '/api/fenbeitong-expense-reimbursement/config/default-template') {
-      return sendJson(response, 200, { success: true, data: buildConfigTemplate() });
+      return sendJson(response, 200, { success: true, data: buildConfigTemplate(getIntegrationSelection().tenantKey) });
     }
     if (request.method === 'GET' && url.pathname === '/api/fenbeitong-expense-reimbursement/config/mock-template') {
       return sendJson(response, 200, { success: true, data: buildMockTemplate() });

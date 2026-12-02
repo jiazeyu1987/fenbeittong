@@ -19,6 +19,7 @@ import {
 } from './config.js';
 import { listFenbeitongTenants } from './tenant-store.js';
 import { parseFenbeitongDetail } from './fenbeitong-detail.js';
+import { applyReimbursementMappingDefaults } from './mock-template.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../..');
@@ -39,9 +40,12 @@ export function saveConfig(nextConfig) {
   return getConfig();
 }
 
-export function getConfig() {
+export function getConfig({ tenantKey, fallback } = {}) {
   const state = loadState();
-  return state.config ? structuredClone(state.config) : null;
+  const config = state.config || fallback;
+  return config ? applyReimbursementMappingDefaults(
+    structuredClone(config), tenantKey || state.integrationSelection.tenantKey
+  ) : null;
 }
 
 export function getKingdeeAccountSelection() {

@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildMockTemplate } from '../src/mock-template.js';
+import { buildConfigTemplate, buildMockTemplate } from '../src/mock-template.js';
 import { buildExpenseReimbursementPreview } from '../src/expense-reimbursement-mapper.js';
 import { resolveExpenseReimbursementInputForTest } from '../src/services/expense-reimbursement-workflow.js';
 
@@ -13,6 +13,7 @@ import {
   findPreparedRecord,
   findSyncedDocument,
   clearStateCacheForTest,
+  getConfig,
   getIntegrationSelection,
   getIntegrationSettings,
   getKingdeeAccountSelection,
@@ -139,6 +140,41 @@ test('a synchronized real reimbursement uses the latest source data and mappings
   });
   assert.deepEqual(input.config, savedConfig);
   assert.equal(input.fixedJson, source.fixedJson);
+});
+
+test('the release fills the eight Puhui mappings in an older configuration without overwriting explicit settings', () => {
+  resetRepository();
+  const departments = {
+    '2433062989041': 'BM000131',
+    '7619241770966': 'BM000006',
+    '3206075902462': 'BM000003',
+    '3320131902999': 'BM000007'
+  };
+  const expenseItems = { 10046: 'CI008', 10047: 'CI016', CI01501: 'CI015', CI01503: 'CI015' };
+  const template = buildConfigTemplate('puhui');
+  const old = {
+    expenseReimbursementOrgNumber: '886',
+    departmentDetailNumberMappings: { '7619241770966': 'BM-OVERRIDE' },
+    expenseItemNumberMappings: { 'CUSTOM-ITEM': 'CI-CUSTOM' }
+  };
+  assert.deepEqual(getConfig({ fallback: old }).expenseItemNumberMappings, {
+    ...expenseItems, ...old.expenseItemNumberMappings
+  });
+
+  saveConfig(old);
+  clearStateCacheForTest();
+  const current = getConfig();
+  assert.deepEqual(current.departmentDetailNumberMappings, { ...departments, ...old.departmentDetailNumberMappings });
+  assert.deepEqual(current.expenseItemNumberMappings, { ...expenseItems, ...old.expenseItemNumberMappings });
+  for (const [key, number] of Object.entries(departments)) {
+    assert.equal(template.departmentDetailNumberMappings[key], number);
+  }
+  for (const [key, number] of Object.entries(expenseItems)) {
+    assert.equal(template.expenseItemNumberMappings[key], number);
+  }
+  assert.deepEqual(getConfig({ tenantKey: 'yingtai' }), old);
+  const otherOrg = { ...old, expenseReimbursementOrgNumber: '887' };
+  assert.deepEqual(saveConfig(otherOrg), otherOrg);
 });
 
 test('a removed reimbursement cannot be resolved from an open tab with cached data', () => {

@@ -5,8 +5,31 @@ import { dirname, resolve } from 'node:path';
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../..');
 
-export function buildConfigTemplate() {
+const PUHUI_EXPENSE_ITEM_MAPPINGS = Object.freeze({
+  10046: 'CI008',
+  10047: 'CI016',
+  CI01501: 'CI015',
+  CI01503: 'CI015'
+});
+
+const PUHUI_DEPARTMENT_MAPPINGS = Object.freeze({
+  '2433062989041': 'BM000131',
+  '7619241770966': 'BM000006',
+  '3206075902462': 'BM000003',
+  '3320131902999': 'BM000007'
+});
+
+export function applyReimbursementMappingDefaults(config, tenantKey) {
+  if (!config || tenantKey !== 'puhui' || String(config.expenseReimbursementOrgNumber).trim() !== '886') return config;
   return {
+    ...config,
+    expenseItemNumberMappings: { ...PUHUI_EXPENSE_ITEM_MAPPINGS, ...config.expenseItemNumberMappings },
+    departmentDetailNumberMappings: { ...PUHUI_DEPARTMENT_MAPPINGS, ...config.departmentDetailNumberMappings }
+  };
+}
+
+export function buildConfigTemplate(tenantKey = 'puhui') {
+  return applyReimbursementMappingDefaults({
     expenseReimbursementOrgNumber: '886',
     expenseReimbursementBillTypeNumber: 'FYBXD001_SYS',
     expenseReimbursementSettlementTypeNumber: '10',
@@ -112,7 +135,7 @@ export function buildConfigTemplate() {
     fenbeitongAccessToken: '',
     fenbeitongReimbursementApplyState: 4,
     fenbeitongReimbursementPageSize: 20
-  };
+  }, tenantKey);
 }
 
 export function buildMockTemplate() {
