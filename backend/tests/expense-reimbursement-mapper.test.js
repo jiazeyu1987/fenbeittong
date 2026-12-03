@@ -607,6 +607,42 @@ test('maps the expense department independently for each detail row', () => {
   } });
 });
 
+test('applies the approved employee department rule to the current settlement and future reimbursements only', () => {
+  const config = buildMockTemplate();
+  const preview = (source, tenantKey = 'puhui') => buildExpenseReimbursementPreview({
+    fixedJson: JSON.stringify(source), documentDate: '2026-12-03', tenantKey, config
+  }).payload.Model;
+  const assertAdministration = (model) => {
+    assert.equal(model.FRequestDeptID.FNumber, 'BM000003');
+    assert.equal(model.FExpenseDeptID.FNumber, 'BM000003');
+    assert.ok(model.FEntity.length > 0);
+    assert.ok(model.FEntity.every((entry) => entry.FExpenseDeptEntryID.FNumber === 'BM000003'));
+  };
+
+  const online = JSON.parse(readFileSync('mock-data/fenbeitong-online-bill-valid.json', 'utf8'));
+  online.data.order.employee_code = '11';
+  online.data.order.expense_category_code = 'CI01504';
+  online.data.settlement_month = '202611';
+  const current = preview(online);
+  assertAdministration(current);
+  assert.equal(current.FEntity[0].FExpID.FNumber, 'CI015');
+  assert.equal(preview(online, 'yingtai').FRequestDeptID.FNumber, 'BM000006');
+  online.data.settlement_month = '202701';
+  assertAdministration(preview(online));
+  online.data.settlement_month = '202610';
+  assert.equal(preview(online).FRequestDeptID.FNumber, 'BM000006');
+  online.data.settlement_month = '202612';
+  online.data.order.employee_code = 'X040';
+  assert.equal(preview(online).FRequestDeptID.FNumber, 'BM000006');
+
+  const offline = JSON.parse(config.mockFixedJson);
+  offline.data.user.code = '11';
+  offline.data.submit_time = '2026-12-03 09:00:00';
+  assertAdministration(preview(offline));
+  offline.data.submit_time = '2026-12-02 09:00:00';
+  assert.equal(preview(offline).FRequestDeptID.FNumber, 'BM000006');
+});
+
 test('maps the confirmed Fenbeitong sales department id to Kingdee BM000006', () => {
   const config = buildMockTemplate();
   config.departmentDetailNumberMappings = {};

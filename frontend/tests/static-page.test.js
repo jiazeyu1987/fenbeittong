@@ -189,7 +189,7 @@ test('frontend is centered on a finance source document list', () => {
   assert.match(app, /未全部完成，不显示保存成功/);
   assert.match(app, /已经保存到金蝶，无需重复保存/);
   assert.doesNotMatch(app, /options\.forceRetry \|\| state\.pushedSourceIds/);
-  assert.match(app, /async function generateExpenseReimbursementsFromLedger\(\)[\s\S]*generateExpenseReimbursementForRecord\(record\)/);
+  assert.match(app, /async function generateExpenseReimbursementsFromLedger\(\)[\s\S]*runBatchOperation\(records, generateExpenseReimbursementForRecord\)/);
   assert.match(app, /BATCH_PARTIAL_FAILURE/);
   assert.match(app, /其他单据已继续处理/);
   assert.match(app, /isMissingKingdeeEmployee/);

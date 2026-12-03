@@ -81,9 +81,10 @@ export function buildExpenseReimbursementPreview(input) {
     : null;
   const documentDate = requiredDate(document.applicationDate || input.documentDate, 'documentDate');
   const employeeNumber = resolveEmployeeNumber(config, document);
-  const departmentNumber = resolveDepartmentNumber(config, document);
   const requestOrgNumber = resolveOrganizationNumber(config, document.requestOrganizationCode, document.requestOrganizationName);
   const expenseOrgNumber = resolveOrganizationNumber(config, document.expenseOrganizationCode, document.expenseOrganizationName);
+  const overrideDepartment = employeeDepartmentOverride(input, document, documentDate, requestOrgNumber, expenseOrgNumber);
+  const departmentNumber = overrideDepartment || resolveDepartmentNumber(config, document);
   const currencyNumber = requiredText(
     config.currencyNumbers?.[document.currencyCode],
     `currencyNumbers.${document.currencyCode}`
@@ -106,7 +107,7 @@ export function buildExpenseReimbursementPreview(input) {
       config,
       document,
       documentDate,
-      departmentNumber: resolveExpenseDepartmentNumber(config, document, expense),
+      departmentNumber: overrideDepartment || resolveExpenseDepartmentNumber(config, document, expense),
       currencyNumber,
       exchangeRate,
       expense
@@ -655,6 +656,16 @@ function resolveEmployeeNumber(config, document) {
     throw error;
   }
   return requiredText(document.userCode, 'employee number');
+}
+
+function employeeDepartmentOverride(input, document, documentDate, requestOrgNumber, expenseOrgNumber) {
+  const rule = input.config?.employeeDepartmentOverrides?.[document.userCode];
+  if (!rule?.departmentNumber || !input.tenantKey || rule.tenantKey !== input.tenantKey
+    || rule.orgNumber !== requestOrgNumber || rule.orgNumber !== expenseOrgNumber) return '';
+  const applies = document.sourceKind === 'ONLINE_MONTHLY_BILL'
+    ? rule.settlementMonthFrom && document.settlementMonth >= rule.settlementMonthFrom
+    : rule.offlineFrom && documentDate >= rule.offlineFrom;
+  return applies ? rule.departmentNumber : '';
 }
 
 function resolveDepartmentNumber(config, document) {

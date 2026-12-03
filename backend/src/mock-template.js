@@ -9,7 +9,8 @@ const PUHUI_EXPENSE_ITEM_MAPPINGS = Object.freeze({
   10046: 'CI008',
   10047: 'CI016',
   CI01501: 'CI015',
-  CI01503: 'CI015'
+  CI01503: 'CI015',
+  CI01504: 'CI015'
 });
 
 const PUHUI_DEPARTMENT_MAPPINGS = Object.freeze({
@@ -19,12 +20,23 @@ const PUHUI_DEPARTMENT_MAPPINGS = Object.freeze({
   '3320131902999': 'BM000007'
 });
 
+const PUHUI_EMPLOYEE_DEPARTMENT_OVERRIDES = Object.freeze({
+  11: Object.freeze({
+    tenantKey: 'puhui',
+    departmentNumber: 'BM000003',
+    orgNumber: '886',
+    offlineFrom: '2026-12-03',
+    settlementMonthFrom: '2026-11'
+  })
+});
+
 export function applyReimbursementMappingDefaults(config, tenantKey) {
   if (!config || tenantKey !== 'puhui' || String(config.expenseReimbursementOrgNumber).trim() !== '886') return config;
   return {
     ...config,
     expenseItemNumberMappings: { ...PUHUI_EXPENSE_ITEM_MAPPINGS, ...config.expenseItemNumberMappings },
-    departmentDetailNumberMappings: { ...PUHUI_DEPARTMENT_MAPPINGS, ...config.departmentDetailNumberMappings }
+    departmentDetailNumberMappings: { ...PUHUI_DEPARTMENT_MAPPINGS, ...config.departmentDetailNumberMappings },
+    employeeDepartmentOverrides: { ...PUHUI_EMPLOYEE_DEPARTMENT_OVERRIDES, ...config.employeeDepartmentOverrides }
   };
 }
 

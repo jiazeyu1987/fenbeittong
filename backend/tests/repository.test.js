@@ -142,7 +142,7 @@ test('a synchronized real reimbursement uses the latest source data and mappings
   assert.equal(input.fixedJson, source.fixedJson);
 });
 
-test('the release fills the eight Puhui mappings in an older configuration without overwriting explicit settings', () => {
+test('the release fills Puhui mappings in an older configuration without overwriting explicit settings', () => {
   resetRepository();
   const departments = {
     '2433062989041': 'BM000131',
@@ -150,7 +150,7 @@ test('the release fills the eight Puhui mappings in an older configuration witho
     '3206075902462': 'BM000003',
     '3320131902999': 'BM000007'
   };
-  const expenseItems = { 10046: 'CI008', 10047: 'CI016', CI01501: 'CI015', CI01503: 'CI015' };
+  const expenseItems = { 10046: 'CI008', 10047: 'CI016', CI01501: 'CI015', CI01503: 'CI015', CI01504: 'CI015' };
   const template = buildConfigTemplate('puhui');
   const old = {
     expenseReimbursementOrgNumber: '886',
@@ -166,6 +166,7 @@ test('the release fills the eight Puhui mappings in an older configuration witho
   const current = getConfig();
   assert.deepEqual(current.departmentDetailNumberMappings, { ...departments, ...old.departmentDetailNumberMappings });
   assert.deepEqual(current.expenseItemNumberMappings, { ...expenseItems, ...old.expenseItemNumberMappings });
+  assert.equal(current.employeeDepartmentOverrides['11'].departmentNumber, 'BM000003');
   for (const [key, number] of Object.entries(departments)) {
     assert.equal(template.departmentDetailNumberMappings[key], number);
   }

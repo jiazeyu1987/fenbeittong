@@ -621,11 +621,27 @@ async function generateExpenseReimbursementsFromLedger() {
     if (!record) throw new Error(`待处理单据不存在：${sourceId}`);
     records.push(record);
   }
-  const prepared = [];
-  for (const record of records) {
-    prepared.push(await generateExpenseReimbursementForRecord(record));
+  // Generation updates the active preview, so keep the batch sequential.
+  const batch = await runBatchOperation(records, generateExpenseReimbursementForRecord);
+  const result = { count: batch.successes.length, records: batch.successes };
+  if (batch.failures.length) {
+    const failures = batch.failures.map(({ item, error }) => ({
+      sourceId: item.sourceId,
+      sourceCode: displaySourceCode(item),
+      requesterName: item.requesterName || '',
+      requesterCode: item.requesterCode || '',
+      code: error.code || 'REQUEST_FAILED',
+      message: error.message
+    }));
+    show({
+      ...result,
+      error: `有 ${failures.length} 张费用报销单生成失败`,
+      failedCount: failures.length,
+      failures
+    }, `批量生成结束：已生成 ${result.count} 张，失败 ${failures.length} 张。\n失败明细：\n${formatBatchFailureDetails(failures)}`);
+  } else {
+    show(result, `已按员工和月份生成 ${result.count} 张待保存费用报销单，尚未写入金蝶。`);
   }
-  show({ count: prepared.length, records: prepared }, `已按员工和月份生成 ${prepared.length} 张待保存费用报销单，所有订单均作为明细行，尚未写入金蝶。`);
   await refreshAll();
 }
 

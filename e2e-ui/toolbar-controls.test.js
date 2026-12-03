@@ -173,6 +173,32 @@ test('finance toolbar controls each produce observable E2E effects', async () =>
 
     assert.equal(await page.locator('#generateVoucherButton').innerText(), '生成费用报销单');
     assert.equal(await page.locator('#saveErpButton').innerText(), '保存费用报销单');
+    const previewRoute = '**/api/fenbeitong-expense-reimbursement/preview';
+    await page.route(previewRoute, async (route) => {
+      if (route.request().postDataJSON()?.sourceId !== selectedSourceIds[0]) {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 400,
+        json: {
+          success: false,
+          error: {
+            code: 'KINGDEE_DEPARTMENT_MAPPING_MISSING',
+            message: '金蝶部门映射缺失：测试部门'
+          }
+        }
+      });
+    });
+    await page.click('#generateVoucherButton');
+    await page.waitForFunction(() => document.querySelector('#resultSummary')?.textContent.includes('已生成 1 张，失败 1 张'));
+    assert.match(await page.locator('#resultSummary').innerText(), /金蝶部门映射缺失：测试部门/);
+    const partiallyPrepared = await fetchJson(processUrl);
+    assert.ok(partiallyPrepared.data.some((record) =>
+      record.sourceId === selectedSourceIds[1] && record.processStage === 'EXPENSE_REIMBURSEMENT_PREPARED'
+    ));
+    assert.equal(partiallyPrepared.data.some((record) => record.sourceId === selectedSourceIds[0]), false);
+    await page.unroute(previewRoute);
     await page.click('#generateVoucherButton');
     await waitForApiCondition(
       processUrl,
@@ -180,7 +206,7 @@ test('finance toolbar controls each produce observable E2E effects', async () =>
         body.data.some((record) => record.sourceId === sourceId && record.processStage === 'EXPENSE_REIMBURSEMENT_PREPARED')
       )
     );
-    await page.waitForSelector('#operationFeedback:not([hidden])');
+    await page.waitForFunction(() => document.querySelector('#operationFeedback')?.textContent.includes('已按员工和月份生成 2 张待保存费用报销单'));
     assert.match(await page.locator('#operationFeedback').innerText(), /已按员工和月份生成 2 张待保存费用报销单/);
     await waitForApiCondition(
       processUrl,
