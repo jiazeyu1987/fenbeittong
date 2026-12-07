@@ -400,9 +400,12 @@ test('network-control conflict gives an actionable error when ERP values differ'
   }
 });
 
-test('an unchanged existing bill number is accepted without calling save again', async () => {
+test('an unchanged existing bill with a signed refund is accepted without calling save again', async () => {
   const restore = forceKingdeeEnv({ KINGDEE_MODE: 'real' });
   const previousFetch = globalThis.fetch;
+  const expense = { FExpenseAmount: 210, FExpSubmitAmount: 210, FTaxAmt: 21, FTaxSubmitAmt: 189, F_ora_Decimal_qtr: 189 };
+  const refund = { FExpenseAmount: -10, FExpSubmitAmount: -10, FTaxAmt: -1, FTaxSubmitAmt: -9, F_ora_Decimal_qtr: -9 };
+  const savedRefund = { ...refund, FTaxSubmitAmt: 9 };
   let saveCount = 0;
   globalThis.fetch = async (url, options = {}) => {
     const path = String(url);
@@ -430,7 +433,7 @@ test('an unchanged existing bill number is accepted without calling save again',
             FRequestDeptID: { FNumber: 'BM000006' },
             FBillTypeID: { FNumber: 'FYBXD001_SYS' },
             FExpAmountSum: 200,
-            FEntity: []
+            FEntity: [expense, savedRefund]
           }
         }
       });
@@ -441,7 +444,7 @@ test('an unchanged existing bill number is accepted without calling save again',
     throw new Error(`unexpected Kingdee URL: ${url}`);
   };
   try {
-    const result = await saveKingdeeExpenseReimbursement({
+    const payload = {
       Model: {
         FID: 0,
         FBillNo: 'B1IELSHBX26070100003',
@@ -450,12 +453,18 @@ test('an unchanged existing bill number is accepted without calling save again',
         FRequestDeptID: { FNumber: 'BM000006' },
         FBillTypeID: { FNumber: 'FYBXD001_SYS' },
         FExpAmountSum: 200,
-        FEntity: []
+        FEntity: [expense, refund]
       }
-    });
+    };
+    const result = await saveKingdeeExpenseReimbursement(payload);
     assert.equal(result.recoveredExistingBill, true);
     assert.equal(result.erpFid, '127430');
     assert.equal(result.erpNumber, 'B1IELSHBX26070100003');
+    savedRefund.F_ora_Decimal_qtr = 9;
+    await assert.rejects(saveKingdeeExpenseReimbursement(payload), { code: 'KINGDEE_EXISTING_BILL_MISMATCH' });
+    savedRefund.F_ora_Decimal_qtr = -9;
+    savedRefund.FExpenseAmount = 10;
+    await assert.rejects(saveKingdeeExpenseReimbursement(payload), { code: 'KINGDEE_EXISTING_BILL_MISMATCH' });
     assert.equal(saveCount, 0);
   } finally {
     globalThis.fetch = previousFetch;

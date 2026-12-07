@@ -273,7 +273,7 @@ test('keeps a signed zero-net change order and drops only an all-zero helper row
   assert.equal(preview.totalAmount, 0);
 });
 
-test('keeps a zero-gross refund group when its merged tax split is non-zero', () => {
+test('keeps both entries and their original tax amounts when a refund offsets the gross total', () => {
   const config = buildMockTemplate();
   const source = JSON.parse(readFileSync('mock-data/fenbeitong-online-bill-valid.json', 'utf8'));
   const common = {
@@ -306,11 +306,11 @@ test('keeps a zero-gross refund group when its merged tax split is non-zero', ()
     config
   });
 
-  assert.equal(preview.payload.Model.FEntity.length, 1);
-  assert.equal(preview.payload.Model.FEntity[0].FExpSubmitAmount, 0);
-  assert.equal(preview.payload.Model.FEntity[0].FTaxAmt, 0.01);
-  assert.equal(preview.payload.Model.FEntity[0].FTaxSubmitAmt, -0.01);
-  assert.equal(preview.payload.Model.FEntity[0].FLOCNOTAXAMOUNT, -0.01);
+  const entries = preview.payload.Model.FEntity;
+  assert.deepEqual(entries.map((entry) => entry.FExpSubmitAmount), [100, -100]);
+  assert.deepEqual(entries.map((entry) => entry.FTaxAmt), [9.01, -9]);
+  assert.deepEqual(entries.map((entry) => entry.FTaxSubmitAmt), [90.99, -91]);
+  assert.deepEqual(entries.map((entry) => entry.FLOCNOTAXAMOUNT), [90.99, -91]);
   assert.equal(preview.taxAmount, 0.01);
   assert.equal(preview.excludingTaxAmount, -0.01);
   assert.equal(preview.totalAmount, 0);
@@ -392,19 +392,18 @@ test('maps Mao Yun style positive, refund, zero-tax and value-added bill rows ex
   });
 
   const preview = buildExpenseReimbursementPreview({ fixedJson, documentDate: '2026-06-30', config });
-  assert.equal(preview.documentSummary.entryCount, 4);
+  assert.equal(preview.documentSummary.entryCount, 5);
   assert.equal(preview.totalAmount, 330.36);
   assert.equal(preview.taxAmount, 17.06);
   assert.equal(preview.excludingTaxAmount, 313.3);
-  assert.deepEqual(preview.expenseEntries.map((entry) => entry.businessLine), ['酒店', '用车', '火车', '增值服务']);
-  assert.deepEqual(preview.expenseEntries.map((entry) => entry.amount), [293, 28.77, 8, 0.59]);
-  assert.deepEqual(preview.expenseEntries.map((entry) => entry.taxAmount), [16.58, 0, 0.45, 0.03]);
-  assert.deepEqual(preview.expenseEntries.map((entry) => entry.excludingTaxAmount), [276.42, 28.77, 7.55, 0.56]);
+  assert.deepEqual(preview.expenseEntries.map((entry) => entry.businessLine), ['酒店', '用车', '火车', '火车', '增值服务']);
+  assert.deepEqual(preview.expenseEntries.map((entry) => entry.amount), [293, 28.77, 159, -151, 0.59]);
+  assert.deepEqual(preview.expenseEntries.map((entry) => entry.taxAmount), [16.58, 0, 13.13, -12.68, 0.03]);
+  assert.deepEqual(preview.expenseEntries.map((entry) => entry.excludingTaxAmount), [276.42, 28.77, 145.87, -138.32, 0.56]);
   assert.ok(preview.payload.Model.FEntity.every((entry) => entry.FInvoiceType === '1'));
-  assert.ok(preview.payload.Model.FEntity.every((entry) => entry.FExpenseAmount > 0));
 });
 
-test('offsets a prior-period refund against enough current rows of the same expense category', () => {
+test('keeps a prior-period refund separate from unrelated expenses in the same category', () => {
   const config = buildMockTemplate();
   config.employeeDetailNumberMappings = { ...config.employeeDetailNumberMappings, X022: 'PL-MAO' };
   config.departmentDetailNumberMappings = { ...config.departmentDetailNumberMappings, '西南战区': 'BM-SW' };
@@ -439,14 +438,14 @@ test('offsets a prior-period refund against enough current rows of the same expe
     config
   });
 
-  assert.equal(preview.documentSummary.entryCount, 1);
+  assert.equal(preview.documentSummary.entryCount, 3);
   assert.equal(preview.totalAmount, 100);
   assert.equal(preview.taxAmount, 5.66);
   assert.equal(preview.excludingTaxAmount, 94.34);
-  assert.ok(preview.payload.Model.FEntity.every((entry) => entry.FExpenseAmount > 0));
+  assert.deepEqual(preview.payload.Model.FEntity.map((entry) => entry.FExpenseAmount), [400, 400, -700]);
 });
 
-test('blocks an unpaired negative online refund before calling Kingdee', () => {
+test('keeps a negative online refund when the original expense is outside the bill', () => {
   const config = buildMockTemplate();
   const source = JSON.parse(readFileSync('mock-data/fenbeitong-online-bill-valid.json', 'utf8'));
   source.data.order.order_id = 'UNPAIRED-REFUND';
@@ -456,11 +455,14 @@ test('blocks an unpaired negative online refund before calling Kingdee', () => {
   source.data.order.reference_deductible_total_amount = 0;
   source.data.order.reference_non_deductible_amount = -10;
 
-  assert.throws(() => buildExpenseReimbursementPreview({
+  const preview = buildExpenseReimbursementPreview({
     fixedJson: JSON.stringify(source),
     documentDate: '2026-07-15',
     config
-  }), /未找到对应原订单/);
+  });
+  assert.equal(preview.totalAmount, -10);
+  assert.deepEqual(preview.payload.Model.FEntity.map((entry) => entry.FExpenseAmount), [-10]);
+  assert.equal(preview.payload.Model.FEntity[0].FTaxSubmitAmt, -10);
 });
 
 test('maps offline transport subcategory, employee, tax and route fields', () => {

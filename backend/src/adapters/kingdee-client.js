@@ -1515,7 +1515,7 @@ function matchesExpenseReimbursementEntries(expectedEntries, actualEntries) {
         || sameMoney(actual.TaxAmt ?? actual.FTaxAmt, expected.FTaxAmt)
       )
       && (!Object.hasOwn(expected, 'FTaxSubmitAmt')
-        || sameMoney(actual.TaxSubmitAmt ?? actual.FTaxSubmitAmt, expected.FTaxSubmitAmt))
+        || matchesExpenseNetAmount(expected, actual))
       && sameMoney(actual.ExpSubmitAmount ?? actual.FExpSubmitAmount, expected.FExpSubmitAmount)
       && (
         !Number.isFinite(Number(expected.FReimbNotPayAmount))
@@ -1538,6 +1538,16 @@ function matchesExpenseReimbursementEntries(expectedEntries, actualEntries) {
           === referenceNumber(expected.FExpenseDeptEntryID))
       && sameText(actual.F_ora_Text_83g, expected.F_ora_Text_83g);
   });
+}
+
+function matchesExpenseNetAmount(expected, actual) {
+  const submitted = actual.TaxSubmitAmt ?? actual.FTaxSubmitAmt;
+  const net = expected.FTaxSubmitAmt;
+  // Kingdee stores the refund's standard expense amount as an absolute value.
+  // The displayed custom net amount must retain the exact signed source value.
+  return sameMoney(submitted, net) || (net < 0
+    && sameMoney(submitted, -net)
+    && sameMoney(actual.F_ora_Decimal_qtr, net));
 }
 
 function statusMessage(status) {
