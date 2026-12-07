@@ -1101,12 +1101,22 @@ async function findKingdeeReceipt(config, authSession, receipt, { savedId = '', 
   const sameInvoice = rows.filter((row) => (!savedId || sameText(row[0], savedId))
     && sameText(row[2], model.FIVCODE) && sameText(row[3], model.FIVNUMBER));
   const matches = sameInvoice.filter((row) => sameText(row[1], orgNumber));
-  if (searchAllOrganizations && !matches.length && sameInvoice.length) {
-    const receiptOrganizations = [...new Set(sameInvoice.map((row) => String(row[1] ?? '').trim() || '未分配'))];
+  const needsDetail = matches.length === 0 && sameInvoice.length === 1 && sameText(sameInvoice[0][1], '');
+  if (needsDetail) {
+    const receiptId = String(sameInvoice[0][0]);
+    const detail = await viewKingdeeReceiptForOrganization(config, authSession, receiptId, model);
+    const detailOrganization = await resolveKingdeeReceiptOrganization(config, authSession, detail, orgNumber);
+    const checked = [receiptId, detailOrganization, ...fields.map((field) => detail[field.slice(1)] ?? detail[field])];
+    sameInvoice[0] = checked;
+    if (detailOrganization === orgNumber) matches.push(checked);
+  }
+  if ((searchAllOrganizations || needsDetail) && !matches.length && sameInvoice.length) {
+    const receiptIds = sameInvoice.map((row) => String(row[0]));
+    const receiptOrganizations = [...new Set(sameInvoice.map((row) => String(row[1] ?? '').trim() || '空白'))];
     throw dependencyError(
       'KINGDEE_RECEIPT_ORG_MISMATCH',
-      `发票 ${model.FIVNUMBER} 已存在，收票组织为 ${receiptOrganizations.join('、')}，报销组织为 ${orgNumber}。请核对收票组织后重试。`,
-      { invoiceNumber: model.FIVNUMBER, receiptOrganizations, orgNumber }
+      `发票 ${model.FIVNUMBER} 已存在（收票单 ID ${receiptIds.join('、')}），收票组织为 ${receiptOrganizations.join('、')}，报销组织为 ${orgNumber}。请核对收票组织后重试。`,
+      { invoiceNumber: model.FIVNUMBER, receiptIds, receiptOrganizations, orgNumber }
     );
   }
   if (matches.length === 0) return '';
@@ -1123,6 +1133,50 @@ async function findKingdeeReceipt(config, authSession, receipt, { savedId = '', 
     );
   }
   return String(matches[0][0]);
+}
+
+async function viewKingdeeReceiptForOrganization(config, authSession, receiptId, model) {
+  const response = await postKingdeeJsonWrapper(config, config.viewPath, {
+    formid: RECEIPT_FORM_ID,
+    data: JSON.stringify({ Number: '', Id: receiptId, CreateOrgId: 0 })
+  }, authSession);
+  const result = (await response.json())?.Result;
+  const detail = result?.Result;
+  if (!response.ok || !result?.ResponseStatus?.IsSuccess
+    || !sameText(detail?.Id ?? detail?.FID, receiptId)
+    || !sameText(detail?.IVCODE ?? detail?.FIVCODE, model.FIVCODE)
+    || !sameText(detail?.IVNUMBER ?? detail?.FIVNUMBER, model.FIVNUMBER)) {
+    throw dependencyError(
+      'KINGDEE_RECEIPT_ORG_UNVERIFIED',
+      `发票 ${model.FIVNUMBER} 的收票单 ID 为 ${receiptId}，列表返回的收票组织为空，详情未能核对到同一张票。`,
+      { invoiceNumber: model.FIVNUMBER, receiptId }
+    );
+  }
+  return detail;
+}
+
+async function resolveKingdeeReceiptOrganization(config, authSession, detail, orgNumber) {
+  const reference = detail.SOURCEORGID ?? detail.FSOURCEORGID;
+  const actualNumber = referenceNumber(reference);
+  if (actualNumber) return actualNumber;
+
+  const hasSourceOrganization = Object.hasOwn(detail, 'SOURCEORGID') || Object.hasOwn(detail, 'FSOURCEORGID');
+  const sourceId = detail.SOURCEORGID_Id ?? detail.FSOURCEORGID_Id ?? reference?.Id ?? reference?.FID;
+  const buyerName = String(detail.PURNAME ?? detail.FPURNAME ?? '').trim();
+  if (!hasSourceOrganization || !sameText(reference, '') || positiveId(sourceId) || !buyerName) return '';
+
+  const response = await postKingdeeJsonWrapper(config, BILL_QUERY_PATH, {
+    data: JSON.stringify({
+      FormId: 'ORG_Organizations',
+      FieldKeys: 'FNumber,FName',
+      FilterString: `FNumber = ${kingdeeFilterText(orgNumber)}`,
+      Limit: 2
+    })
+  }, authSession);
+  const rows = await response.json();
+  if (!response.ok || !Array.isArray(rows) || rows.length !== 1 || !Array.isArray(rows[0])) return '';
+  const [number, name] = rows[0];
+  return sameText(number, orgNumber) && sameText(name, buyerName) ? orgNumber : '';
 }
 
 async function ensureKingdeeReceipt(config, authSession, receipt) {

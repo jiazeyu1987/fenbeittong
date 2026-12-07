@@ -901,8 +901,9 @@ test('recovers an existing receipt after the uniqueness error only when its orga
     code: 'TEST-CODE', number: 'TEST-NUMBER', typeCode: 'TEST-TYPE', issuedDate: '2026-10-23',
     sellerName: '测试销方', taxAmount: 0, excludingTaxAmount: 100, totalAmount: 100
   }] };
-  let receiptOrganization;
-  let amountDifference;
+  let scenario;
+  let detailReads;
+  let organizationLookups;
   let receiptAttempts;
   let submittedReceipt;
   let savedReimbursement;
@@ -913,13 +914,18 @@ test('recovers an existing receipt after the uniqueness error only when its orga
     const wrapper = JSON.parse(String(request.body));
     const data = JSON.parse(wrapper.data);
     if (path.includes('ExecuteBillQuery')) {
+      if (data.FormId === 'ORG_Organizations') {
+        organizationLookups += 1;
+        assert.equal(data.FilterString, `FNumber = '${payload.Model.FOrgID.FNumber}'`);
+        return jsonResponse([[payload.Model.FOrgID.FNumber, scenario.companyName || '测试公司']]);
+      }
       if (data.FormId !== 'IV_ReceivedInvoice' || data.FilterString.includes('FSOURCEORGID.FNumber =')) {
         return jsonResponse([]);
       }
       assert.ok(submittedReceipt, 'the broader lookup must follow the unique-constraint response');
       const fields = data.FieldKeys.split(',').slice(2);
-      const existing = { ...submittedReceipt, FSUMALLAMOUNT: submittedReceipt.FSUMALLAMOUNT + amountDifference };
-      return jsonResponse([[101, receiptOrganization, ...fields.map((field) => existing[field])]]);
+      const existing = { ...submittedReceipt, FSUMALLAMOUNT: submittedReceipt.FSUMALLAMOUNT + (scenario.amountDifference || 0) };
+      return jsonResponse([[101, scenario.org, ...fields.map((field) => existing[field])]]);
     }
     if (path.includes('DynamicFormService.Save')) {
       if (wrapper.formid === 'IV_ReceivedInvoice') {
@@ -934,6 +940,21 @@ test('recovers an existing receipt after the uniqueness error only when its orga
       return jsonResponse({ Result: { ResponseStatus: status, Id: 102, Number: data.Model.FBillNo } });
     }
     if (path.includes('DynamicFormService.View')) {
+      if (wrapper.formid === 'IV_ReceivedInvoice') {
+        detailReads += 1;
+        assert.equal(data.Id, '101');
+        if (scenario.viewDenied) return jsonResponse({ Result: { ResponseStatus: { IsSuccess: false } } });
+        const fields = Object.fromEntries(Object.entries(submittedReceipt).map(([field, value]) => [field.slice(1), value]));
+        return jsonResponse({ Result: { ResponseStatus: status, Result: {
+          ...fields,
+          Id: 101,
+          IVNUMBER: scenario.viewNumber || submittedReceipt.FIVNUMBER,
+          PURNAME: scenario.buyerName,
+          SOURCEORGID_Id: scenario.viewOrgId || 0,
+          SOURCEORGID: scenario.viewOrg ? { Number: scenario.viewOrg } : null,
+          SUMALLAMOUNT: fields.SUMALLAMOUNT + (scenario.viewAmountDifference || 0)
+        } } });
+      }
       return jsonResponse({ Result: { ResponseStatus: status, Result: {
         ...savedReimbursement, FID: 102, RecInvInfo: [{ RecInv_Id: 101 }]
       } } });
@@ -941,24 +962,42 @@ test('recovers an existing receipt after the uniqueness error only when its orga
     throw new Error(`unexpected test operation: ${path}`);
   };
   try {
-    for (const scenario of [
-      { org: '881', amount: 0, error: 'KINGDEE_RECEIPT_ORG_MISMATCH' },
-      { org: '886', amount: 1, error: 'KINGDEE_RECEIPT_CONFLICT' },
-      { org: '886', amount: 0 }
+    for (const testCase of [
+      { org: '881', error: 'KINGDEE_RECEIPT_ORG_MISMATCH' },
+      { org: '886', amountDifference: 1, error: 'KINGDEE_RECEIPT_CONFLICT' },
+      { org: '886' },
+      { org: '', viewOrg: '886' },
+      { org: '', viewOrg: '', error: 'KINGDEE_RECEIPT_ORG_MISMATCH' },
+      { org: '', buyerName: '测试公司', lookup: true },
+      { org: '', buyerName: '另一测试公司', companyName: '另一测试公司', targetOrg: '889', lookup: true },
+      { org: '', buyerName: '别的公司', lookup: true, error: 'KINGDEE_RECEIPT_ORG_MISMATCH' },
+      { org: '', buyerName: '测试公司', viewOrgId: 987, error: 'KINGDEE_RECEIPT_ORG_MISMATCH' },
+      { org: '', buyerName: '测试公司', viewOrg: '881', error: 'KINGDEE_RECEIPT_ORG_MISMATCH' },
+      { org: '', buyerName: '测试公司', lookup: true, viewAmountDifference: 1, error: 'KINGDEE_RECEIPT_CONFLICT' },
+      { org: '', viewOrg: '886', viewAmountDifference: 1, error: 'KINGDEE_RECEIPT_CONFLICT' },
+      { org: '', viewOrg: '886', viewNumber: 'ANOTHER-NUMBER', error: 'KINGDEE_RECEIPT_ORG_UNVERIFIED' },
+      { org: '', viewDenied: true, error: 'KINGDEE_RECEIPT_ORG_UNVERIFIED' }
     ]) {
-      receiptOrganization = scenario.org;
-      amountDifference = scenario.amount;
+      scenario = testCase;
+      payload.Model.FOrgID.FNumber = scenario.targetOrg || '886';
+      detailReads = 0;
+      organizationLookups = 0;
       receiptAttempts = 0;
       submittedReceipt = undefined;
       savedReimbursement = undefined;
       const save = saveKingdeeExpenseReimbursement(payload, options);
       if (scenario.error) {
-        await assert.rejects(save, { code: scenario.error });
+        await assert.rejects(save, {
+          code: scenario.error,
+          ...(scenario.error.startsWith('KINGDEE_RECEIPT_ORG_') ? { message: /收票单 ID (?:为 )?101/ } : {})
+        });
         assert.equal(savedReimbursement, undefined);
       } else {
         assert.equal((await save).erpFid, '102');
       }
       assert.equal(receiptAttempts, 1);
+      assert.equal(detailReads, scenario.org ? 0 : 1);
+      assert.equal(organizationLookups, scenario.lookup ? 1 : 0);
     }
   } finally {
     globalThis.fetch = previousFetch;

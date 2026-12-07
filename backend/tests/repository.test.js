@@ -150,7 +150,7 @@ test('the release fills Puhui mappings in an older configuration without overwri
     '3206075902462': 'BM000003',
     '3320131902999': 'BM000007'
   };
-  const expenseItems = { 10046: 'CI008', 10047: 'CI016', CI01501: 'CI015', CI01503: 'CI015', CI01504: 'CI015' };
+  const expenseItems = { 10046: 'CI008', 10047: 'CI016', 10048: 'FYXM14_SYS', CI01501: 'CI015', CI01503: 'CI015', CI01504: 'CI015' };
   const template = buildConfigTemplate('puhui');
   const old = {
     expenseReimbursementOrgNumber: '886',

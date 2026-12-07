@@ -8,6 +8,7 @@ const root = resolve(here, '../..');
 const PUHUI_EXPENSE_ITEM_MAPPINGS = Object.freeze({
   10046: 'CI008',
   10047: 'CI016',
+  10048: 'FYXM14_SYS',
   CI01501: 'CI015',
   CI01503: 'CI015',
   CI01504: 'CI015'
