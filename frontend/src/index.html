@@ -64,9 +64,13 @@
               <option value="OFFLINE_REIMBURSEMENT">线下报销 · 费用明细</option>
               <option value="ONLINE_MONTHLY_BILL">线上月结 · 月度账单</option>
             </select>
-            <div class="ledger-date-range" role="group" aria-label="费用发生日期范围">
-              <label>费用日期从 <input id="dateFilterStart" type="date" aria-label="费用发生开始日期" /></label>
-              <label>至 <input id="dateFilterEnd" type="date" aria-label="费用发生结束日期" /></label>
+            <div class="ledger-date-range" role="group" aria-label="日期范围筛选">
+              <select id="dateFilterField" aria-label="日期筛选字段">
+                <option value="expenseDate">费用发生日期</option>
+                <option value="applicationDate">申请日期</option>
+              </select>
+              <label>从 <input id="dateFilterStart" type="date" aria-label="筛选开始日期" /></label>
+              <label>至 <input id="dateFilterEnd" type="date" aria-label="筛选结束日期" /></label>
               <button id="applyDateFilterButton" class="primary-action compact-action" type="button">确认日期</button>
             </div>
             <button id="resetButton" class="secondary">&#x91CD;&#x7F6E;</button>

@@ -22,6 +22,7 @@ test('frontend page exposes expected workflow controls', () => {
     'saveStatusFilterSelect',
     'sourceTypeFilterSelect',
     'dateFilterStart',
+    'dateFilterField',
     'dateFilterEnd',
     'applyDateFilterButton',
     'queryLedgerButton',
@@ -355,6 +356,7 @@ test('ledger supports requester/source filters and filtered amount totals', () =
   assert.match(html, /id="sourceTypeFilterSelect"[\s\S]*全部来源类型/);
   assert.match(html, /value="OFFLINE_REIMBURSEMENT">线下报销 · 费用明细/);
   assert.match(html, /value="ONLINE_MONTHLY_BILL">线上月结 · 月度账单/);
+  assert.match(html, /id="dateFilterField"[^>]*>[\s\S]*value="expenseDate">费用发生日期[\s\S]*value="applicationDate">申请日期/);
   assert.match(html, /id="dateFilterStart" type="date"[\s\S]*id="dateFilterEnd" type="date"/);
   assert.match(html, /id="applyDateFilterButton"[^>]*>确认日期<\/button>/);
   assert.match(html, /id="sourceQueueTotals"/);
@@ -364,7 +366,8 @@ test('ledger supports requester/source filters and filtered amount totals', () =
   assert.match(app, /requesterFilterInput\.value/);
   assert.match(app, /sourceTypeFilterSelect\.value/);
   assert.match(app, /\['ONLINE_MONTHLY_BILL', '线上月结 · 月度账单'\]/);
-  assert.match(app, /expenseDate < startDate[\s\S]*expenseDate > endDate/);
+  assert.match(app, /field === 'applicationDate' \? summary\.applicationDate : summary\.paymentDate/);
+  assert.match(app, /filterDate < startDate[\s\S]*filterDate > endDate/);
   assert.match(app, /control\.addEventListener\('change', refreshLedgerFilters\)/);
   assert.match(app, /function clearLedgerSelection\(reason\)/);
   assert.match(app, /filteredSourceIds\.has\(record\.sourceId\)/);
@@ -429,7 +432,6 @@ test('Fenbeitong columns use canonical synchronized business fields', () => {
   assert.doesNotMatch(html, /更新时间/);
   assert.match(app, /record\.paymentDate/);
   assert.match(app, /record\.expenseDateTime \|\| record\.paymentDate/);
-  assert.match(app, /const expenseDate = dateOnly\(summary\.paymentDate\)/);
   assert.match(app, /record\.totalAmount/);
   assert.match(app, /record\.splitTaxAmount/);
   assert.match(app, /record\.splitExcludingTaxAmount/);

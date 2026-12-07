@@ -69,7 +69,7 @@ const state = {
   selectionDirty: false,
   syncRunning: false,
   syncedDocuments: [],
-  expenseDateRange: { startDate: '', endDate: '' },
+  ledgerDateRange: { field: 'expenseDate', startDate: '', endDate: '' },
   requesterQuery: { name: '', exact: false },
   selectedSourceIds: new Set(),
   visibleColumnKeys: new Set(['status', 'sourceType', 'documentType', 'sourceCode', 'applicationDate', 'time', 'requester', 'employeeOpenBank', 'employeeAccountName', 'employeeBankAccount', 'departmentAttributionAmount', 'splitTaxAmount', 'splitExcludingTaxAmount', 'expenseCategories', 'businessLine', 'reason', 'expenseDepartment', 'department', 'startLocation', 'arrivalLocation', 'trafficType', 'purpose', 'expenseOrganization', 'paymentAmount', 'invoiceType', 'invoiceCode', 'invoiceNumber', 'invoiceIssueDate', 'sellerName', 'buyerName', 'invoiceTaxAmount', 'invoiceExcludingTaxAmount', 'invoiceTotalAmount', 'requestOrganization', 'requestPaymentAmount', 'sourceDocumentStatus', 'interfaceSource']),
@@ -103,6 +103,7 @@ const requesterFilterInput = document.querySelector('#requesterFilterInput');
 const requesterSuggestions = document.querySelector('#requesterSuggestions');
 let activeRequesterOption = -1;
 const sourceTypeFilterSelect = document.querySelector('#sourceTypeFilterSelect');
+const dateFilterField = document.querySelector('#dateFilterField');
 const dateFilterStart = document.querySelector('#dateFilterStart');
 const dateFilterEnd = document.querySelector('#dateFilterEnd');
 const applyDateFilterButton = document.querySelector('#applyDateFilterButton');
@@ -170,10 +171,11 @@ controls.resetLedger.addEventListener('click', () => {
   state.requesterQuery = { name: '', exact: false };
   closeRequesterSuggestions();
   sourceTypeFilterSelect.value = '';
+  dateFilterField.selectedIndex = 0;
   dateFilterStart.value = '';
   dateFilterEnd.value = '';
   dateFilterEnd.setCustomValidity('');
-  state.expenseDateRange = { startDate: '', endDate: '' };
+  state.ledgerDateRange = { field: dateFilterField.value, startDate: '', endDate: '' };
   clearLedgerSelection('筛选条件已重置，请重新选择待处理单据。');
   state.ledgerPage = 1;
   renderSourceQueue(state.syncedDocuments);
@@ -273,10 +275,10 @@ for (const control of [saveStatusFilterSelect, sourceTypeFilterSelect]) {
 for (const control of [dateFilterStart, dateFilterEnd]) {
   control.addEventListener('input', () => dateFilterEnd.setCustomValidity(''));
   control.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') applyExpenseDateFilter();
+    if (event.key === 'Enter') applyLedgerDateFilter();
   });
 }
-applyDateFilterButton.addEventListener('click', applyExpenseDateFilter);
+applyDateFilterButton.addEventListener('click', applyLedgerDateFilter);
 requesterFilterInput.addEventListener('input', (event) => {
   if (!event.isComposing) renderRequesterSuggestions();
 });
@@ -342,13 +344,13 @@ function applyRequesterFilter(name, exact) {
   refreshLedgerFilters();
 }
 
-function applyExpenseDateFilter() {
+function applyLedgerDateFilter() {
   const startDate = dateFilterStart.value;
   const endDate = dateFilterEnd.value;
   const invalid = startDate && endDate && startDate > endDate;
   dateFilterEnd.setCustomValidity(invalid ? '结束日期不能早于开始日期。' : '');
   if (!dateFilterEnd.reportValidity()) return;
-  state.expenseDateRange = { startDate, endDate };
+  state.ledgerDateRange = { field: dateFilterField.value, startDate, endDate };
   refreshLedgerFilters();
 }
 sourceIdInput.addEventListener('input', () => {
@@ -1518,7 +1520,7 @@ function currentLedgerPageRecords() {
 function filterLedgerRecords(records) {
   const keyword = sourceSearchInput.value.trim().toLowerCase();
   const { name: requesterKeyword, exact: exactRequester } = state.requesterQuery;
-  const { startDate, endDate } = state.expenseDateRange;
+  const { field, startDate, endDate } = state.ledgerDateRange;
   const statusFilter = saveStatusFilterSelect.value;
   return expandLedgerRecords(records).filter((record) => {
     const summary = buildSourceSummary(record);
@@ -1532,9 +1534,9 @@ function filterLedgerRecords(records) {
     if (sourceTypeFilterSelect.value && record.sourceType !== sourceTypeFilterSelect.value) {
       return false;
     }
-    const expenseDate = dateOnly(summary.paymentDate);
-    if ((startDate || endDate) && (!expenseDate
-      || (startDate && expenseDate < startDate) || (endDate && expenseDate > endDate))) {
+    const filterDate = dateOnly(field === 'applicationDate' ? summary.applicationDate : summary.paymentDate);
+    if ((startDate || endDate) && (!filterDate
+      || (startDate && filterDate < startDate) || (endDate && filterDate > endDate))) {
       return false;
     }
     return !keyword

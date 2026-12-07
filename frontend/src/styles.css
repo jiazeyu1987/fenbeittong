@@ -1278,6 +1278,10 @@ body {
   font-size: 12px;
 }
 
+.ledger-toolbar .ledger-date-range select {
+  width: 120px;
+}
+
 .ledger-toolbar .ledger-date-range input {
   width: 130px;
 }

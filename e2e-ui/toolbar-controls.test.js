@@ -118,6 +118,25 @@ test('finance toolbar controls each produce observable E2E effects', async () =>
     assert.ok((await columnTexts(page, 'time')).every((value) => value.startsWith(expenseDate)));
     await page.click('#resetButton');
 
+    await page.selectOption('#sourceTypeFilterSelect', 'ONLINE_MONTHLY_BILL');
+    await expectTotal(page, 'Total 1 ·');
+    const applicationDate = await firstCellText(page, 'applicationDate');
+    const billExpenseDate = (await firstCellText(page, 'time')).slice(0, 10);
+    assert.notEqual(applicationDate, billExpenseDate);
+    await page.fill('#dateFilterStart', applicationDate);
+    await page.fill('#dateFilterEnd', applicationDate);
+    await page.click('#applyDateFilterButton');
+    await expectTotal(page, 'Total 0 ·');
+    await page.selectOption('#dateFilterField', 'applicationDate');
+    await expectTotal(page, 'Total 0 ·');
+    await page.click('#applyDateFilterButton');
+    await expectTotal(page, 'Total 1 ·');
+    assert.equal(await firstCellText(page, 'applicationDate'), applicationDate);
+    assert.ok((await firstCellText(page, 'time')).startsWith(billExpenseDate));
+    await page.click('#resetButton');
+    await expectTotal(page, `Total ${ledgerTotal}`);
+    assert.equal(await page.inputValue('#dateFilterField'), 'expenseDate');
+
     await page.selectOption('#searchFieldSelect', 'requester');
     await page.selectOption('#matchModeSelect', 'contains');
     await page.fill('#sourceSearchInput', requester);
