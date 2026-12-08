@@ -925,8 +925,10 @@ test('recovers an existing receipt after the uniqueness error only when its orga
     if (path.includes('ExecuteBillQuery')) {
       if (data.FormId === 'ORG_Organizations') {
         organizationLookups += 1;
-        assert.equal(data.FilterString, `FNumber = '${payload.Model.FOrgID.FNumber}'`);
-        return jsonResponse([[payload.Model.FOrgID.FNumber, scenario.companyName || '测试公司']]);
+        assert.equal(data.FilterString, scenario.viewOrgId
+          ? `FORGID = ${scenario.viewOrgId}` : `FNumber = '${payload.Model.FOrgID.FNumber}'`);
+        return jsonResponse(scenario.orgMissing ? [] : [[scenario.viewOrgId || 987,
+          scenario.lookupNumber || payload.Model.FOrgID.FNumber, scenario.companyName || '测试公司']]);
       }
       if (data.FormId !== 'IV_ReceivedInvoice' || data.FilterString.includes('FSOURCEORGID.FNumber =')) {
         return jsonResponse([]);
@@ -980,7 +982,13 @@ test('recovers an existing receipt after the uniqueness error only when its orga
       { org: '', buyerName: '测试公司', lookup: true },
       { org: '', buyerName: '另一测试公司', companyName: '另一测试公司', targetOrg: '889', lookup: true },
       { org: '', buyerName: '别的公司', lookup: true, error: 'KINGDEE_RECEIPT_ORG_MISMATCH' },
-      { org: '', buyerName: '测试公司', viewOrgId: 987, error: 'KINGDEE_RECEIPT_ORG_MISMATCH' },
+      { org: '', sourceBuyerName: '测试公司', lookup: true },
+      { org: '', viewOrgId: 987, lookup: true },
+      { org: '', viewOrgId: 987, lookupNumber: '881', lookup: true, error: 'KINGDEE_RECEIPT_ORG_MISMATCH' },
+      { org: '', buyerName: '测试公司', viewOrgId: 987, orgMissing: true, lookup: true,
+        error: 'KINGDEE_RECEIPT_ORG_MISMATCH', diagnostic: /按组织内码 987/ },
+      { org: '', buyerName: '别的公司', sourceBuyerName: '测试公司', lookup: true,
+        error: 'KINGDEE_RECEIPT_ORG_MISMATCH', diagnostic: /购买方与金蝶报销组织名称不一致/ },
       { org: '', buyerName: '测试公司', viewOrg: '881', error: 'KINGDEE_RECEIPT_ORG_MISMATCH' },
       { org: '', buyerName: '测试公司', lookup: true, viewAmountDifference: 1, error: 'KINGDEE_RECEIPT_CONFLICT' },
       { org: '', viewOrg: '886', viewAmountDifference: 1, error: 'KINGDEE_RECEIPT_CONFLICT' },
@@ -994,11 +1002,15 @@ test('recovers an existing receipt after the uniqueness error only when its orga
       receiptAttempts = 0;
       submittedReceipt = undefined;
       savedReimbursement = undefined;
-      const save = saveKingdeeExpenseReimbursement(payload, options);
+      const save = saveKingdeeExpenseReimbursement(payload, {
+        receiptInvoices: [{ ...options.receiptInvoices[0], buyerName: scenario.sourceBuyerName }]
+      });
       if (scenario.error) {
         await assert.rejects(save, {
           code: scenario.error,
-          ...(scenario.error.startsWith('KINGDEE_RECEIPT_ORG_') ? { message: /收票单 ID (?:为 )?101/ } : {})
+          ...(scenario.error.startsWith('KINGDEE_RECEIPT_ORG_') ? {
+            message: scenario.diagnostic || /收票单 ID (?:为 )?101/
+          } : {})
         });
         assert.equal(savedReimbursement, undefined);
       } else {
@@ -1008,6 +1020,53 @@ test('recovers an existing receipt after the uniqueness error only when its orga
       assert.equal(detailReads, scenario.org ? 0 : 1);
       assert.equal(organizationLookups, scenario.lookup ? 1 : 0);
     }
+  } finally {
+    globalThis.fetch = previousFetch;
+    restore();
+  }
+});
+
+test('recovers an already linked invoice on a locked reimbursement without attempting a write', async () => {
+  const restore = forceKingdeeEnv({ KINGDEE_RECEIPT_INVOICE_TYPES: '{"TEST-TYPE":"26"}' });
+  const previousFetch = globalThis.fetch;
+  const status = { IsSuccess: true };
+  const number = 'TEST-LOCKED-RECEIPT';
+  const model = { FBillNo: number, FOrgID: { FNumber: '886' }, FExpAmountSum: 100 };
+  const receiptInvoices = [{ code: 'TEST-CODE', number: 'TEST-INVOICE', typeCode: 'TEST-TYPE',
+    issuedDate: '2026-12-01', sellerName: '测试销方', taxAmount: 0, excludingTaxAmount: 100, totalAmount: 100 }];
+  let linked = true;
+  let writes = 0;
+  globalThis.fetch = async (url, request = {}) => {
+    const path = String(url);
+    if (path.includes('ValidateUser')) return jsonResponse({ LoginResultType: 1 }, { 'Set-Cookie': 'session=test' });
+    if (path.includes('SwitchOrg')) return jsonResponse({ Result: { ResponseStatus: status } });
+    const wrapper = JSON.parse(String(request.body));
+    const data = JSON.parse(wrapper.data);
+    if (path.includes('ExecuteBillQuery')) {
+      if (data.FormId === 'ER_ExpReimbursement') return jsonResponse([[102, number]]);
+      if (data.FilterString.includes('FSOURCEORGID.FNumber')) return jsonResponse([]);
+      return jsonResponse([[101, '886', 'TEST-CODE', 'TEST-INVOICE', '2026-12-01', '测试销方', 0, 100, 100, '26']]);
+    }
+    if (path.includes('DynamicFormService.View')) {
+      return jsonResponse({ Result: { ResponseStatus: status, Result: {
+        ...model, FID: 102, FDocumentStatus: 'C', RecInvInfo: linked ? [{ RecInv_Id: 101 }] : []
+      } } });
+    }
+    if (path.includes('DynamicFormService.Save')) writes += 1;
+    throw new Error(`unexpected test operation: ${path}`);
+  };
+  try {
+    const recovered = await saveKingdeeExpenseReimbursement({ Model: { ...model, FID: 0 } }, { receiptInvoices });
+    assert.equal(recovered.recoveredExistingBill, true);
+    assert.equal(recovered.erpFid, '102');
+    const update = { Model: { ...model, FID: 102 } };
+    const replay = await saveKingdeeExpenseReimbursement(update, { receiptInvoices, receiptOnly: true });
+    assert.equal(replay.recoveredExistingBill, true);
+    linked = false;
+    await assert.rejects(saveKingdeeExpenseReimbursement(update, { receiptInvoices, receiptOnly: true }), {
+      code: 'KINGDEE_RECEIPT_REIMBURSEMENT_LOCKED', message: /尚未关联发票 TEST-INVOICE/
+    });
+    assert.equal(writes, 0);
   } finally {
     globalThis.fetch = previousFetch;
     restore();

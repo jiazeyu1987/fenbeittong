@@ -709,29 +709,19 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
     }
     if (positiveId(existingFid)) {
       existingView = await viewSavedExpenseReimbursement(config, authSession, existingFid);
-      if (options.requiredExistingFid
-        && !sameText(existingView.Result.Result.BillNo || existingView.Result.Result.FBillNo, requestedBillNumber)) {
-        throw dependencyError('KINGDEE_EXISTING_BILL_CHANGED', `金蝶原单 ${requestedBillNumber} 的单号已发生变化，请重新核对。`);
-      }
-      if (matchesExistingExpenseReimbursement(activePayload, existingView)
-        && receipts.every((receipt) => receipt.id && linkedReceiptIds(existingView).has(receipt.id))) {
-        const existingModel = existingView.Result.Result;
-        return {
-          simulated: false,
-          mode: 'real',
-          mockReplacement: false,
-          mockReason: '',
-          recoveredExistingBill: true,
-          receiptWarnings,
-          erpFid: String(existingModel.Id || existingModel.FID || existingFid),
-          erpNumber: String(existingModel.BillNo || existingModel.FBillNo || requestedBillNumber),
-          documentStatus: existingModel.DocumentStatus || existingModel.FDocumentStatus || 'Z',
-          rawResponse: { view: existingView }
-        };
-      }
       const existingModel = existingView.Result.Result;
       const existingStatus = existingModel.DocumentStatus || existingModel.FDocumentStatus;
-      if (existingStatus && !['Z', 'A', 'D'].includes(String(existingStatus))) {
+      const locked = existingStatus && !['Z', 'A', 'D'].includes(String(existingStatus));
+      if (options.requiredExistingFid
+        && !sameText(existingModel.BillNo || existingModel.FBillNo, requestedBillNumber)) {
+        throw dependencyError('KINGDEE_EXISTING_BILL_CHANGED', `金蝶原单 ${requestedBillNumber} 的单号已发生变化，请重新核对。`);
+      }
+      if (locked) await verifyLockedReceiptLinks(config, authSession, existingView, receipts);
+      if (matchesExistingExpenseReimbursement(activePayload, existingView)
+        && receipts.every((receipt) => receipt.id && linkedReceiptIds(existingView).has(receipt.id))) {
+        return recoveredExpenseReimbursement(existingView, existingFid, requestedBillNumber, receiptWarnings);
+      }
+      if (locked) {
         throw dependencyError(
           'KINGDEE_EXISTING_BILL_LOCKED',
           `金蝶原单 ${requestedBillNumber} 内容与分贝通不同，且当前状态不可更新。请财务核对原单及其状态。`,
@@ -784,9 +774,22 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
     }
     const existingStatus = existingView?.Result?.Result?.DocumentStatus
       ?? existingView?.Result?.Result?.FDocumentStatus;
-    if (existingView && !['Z', 'A', 'D'].includes(String(existingStatus))
-      && receipts.some((receipt) => !linkedReceiptIds(existingView).has(receipt.id))) {
-      throw dependencyError('KINGDEE_RECEIPT_REIMBURSEMENT_LOCKED', '金蝶原单当前状态无法补录收票信息，请由财务确认可编辑后重试。');
+    if (existingView && !['Z', 'A', 'D'].includes(String(existingStatus))) {
+      const existingModel = existingView.Result.Result;
+      if (!sameText(existingModel.BillNo || existingModel.FBillNo, requestedBillNumber)
+        || referenceNumber(existingModel.OrgID || existingModel.FOrgID) !== accountOrgNumber) {
+        throw dependencyError('KINGDEE_RECEIPT_UPDATE_TARGET_MISMATCH', '补录目标的单号或组织与金蝶原单不一致。');
+      }
+      await verifyLockedReceiptLinks(config, authSession, existingView, receipts);
+      if (options.receiptOnly) validateExpensePaymentBankFields(activePayload, existingView);
+      if (options.receiptOnly || matchesExistingExpenseReimbursement(activePayload, existingView)) {
+        return recoveredExpenseReimbursement(existingView, targetFid, requestedBillNumber, receiptWarnings);
+      }
+      throw dependencyError(
+        'KINGDEE_EXISTING_BILL_LOCKED',
+        `金蝶原单 ${requestedBillNumber} 当前状态不可更新，且内容与本次报销数据不同。`,
+        { billNumber: requestedBillNumber, erpFid: String(targetFid), documentStatus: existingStatus }
+      );
     }
     for (const receipt of receipts) {
       if (!receipt.id) receipt.id = await ensureKingdeeReceipt(config, authSession, receipt);
@@ -959,6 +962,42 @@ function linkedReceiptIds(view) {
   return new Set(receiptViewEntries(view).map((row) => String(row.RecInv_Id || row.RecInv?.Id || '')));
 }
 
+async function verifyLockedReceiptLinks(config, authSession, view, receipts) {
+  const links = linkedReceiptIds(view);
+  const missingInvoices = [];
+  for (const receipt of receipts) {
+    if (!receipt.id && links.size) {
+      receipt.id = await findKingdeeReceipt(config, authSession, receipt, { searchAllOrganizations: true });
+    }
+    if (!receipt.id || !links.has(receipt.id)) missingInvoices.push(receipt.model.FIVNUMBER);
+  }
+  if (missingInvoices.length === 0) return;
+  const model = view.Result.Result;
+  const billNumber = model.BillNo || model.FBillNo;
+  const documentStatus = model.DocumentStatus || model.FDocumentStatus;
+  throw dependencyError(
+    'KINGDEE_RECEIPT_REIMBURSEMENT_LOCKED',
+    `金蝶原单 ${billNumber} 当前状态不可补录收票，尚未关联发票 ${missingInvoices.join('、')}。请财务按可编辑单据流程处理。`,
+    { billNumber, documentStatus, missingInvoices }
+  );
+}
+
+function recoveredExpenseReimbursement(view, fid, billNumber, receiptWarnings) {
+  const model = view.Result.Result;
+  return {
+    simulated: false,
+    mode: 'real',
+    mockReplacement: false,
+    mockReason: '',
+    recoveredExistingBill: true,
+    receiptWarnings,
+    erpFid: String(model.Id || model.FID || fid),
+    erpNumber: String(model.BillNo || model.FBillNo || billNumber),
+    documentStatus: model.DocumentStatus || model.FDocumentStatus || 'Z',
+    rawResponse: { view }
+  };
+}
+
 async function planKingdeeReceipts(config, authSession, orgNumber, invoices) {
   const missing = new Set();
   const receipts = new Map();
@@ -1102,21 +1141,27 @@ async function findKingdeeReceipt(config, authSession, receipt, { savedId = '', 
     && sameText(row[2], model.FIVCODE) && sameText(row[3], model.FIVNUMBER));
   const matches = sameInvoice.filter((row) => sameText(row[1], orgNumber));
   const needsDetail = matches.length === 0 && sameInvoice.length === 1 && sameText(sameInvoice[0][1], '');
+  let organizationReason = '';
   if (needsDetail) {
     const receiptId = String(sameInvoice[0][0]);
     const detail = await viewKingdeeReceiptForOrganization(config, authSession, receiptId, model);
-    const detailOrganization = await resolveKingdeeReceiptOrganization(config, authSession, detail, orgNumber);
-    const checked = [receiptId, detailOrganization, ...fields.map((field) => detail[field.slice(1)] ?? detail[field])];
+    const { number, confirmedBuyer, reason } = await resolveKingdeeReceiptOrganization(
+      config, authSession, detail, orgNumber, model.FPURNAME
+    );
+    organizationReason = reason || '';
+    const checked = [receiptId, number, ...fields.map((field) => (
+      field === 'FPURNAME' && confirmedBuyer ? confirmedBuyer : detail[field.slice(1)] ?? detail[field]
+    ))];
     sameInvoice[0] = checked;
-    if (detailOrganization === orgNumber) matches.push(checked);
+    if (number === orgNumber) matches.push(checked);
   }
   if ((searchAllOrganizations || needsDetail) && !matches.length && sameInvoice.length) {
     const receiptIds = sameInvoice.map((row) => String(row[0]));
     const receiptOrganizations = [...new Set(sameInvoice.map((row) => String(row[1] ?? '').trim() || '空白'))];
     throw dependencyError(
       'KINGDEE_RECEIPT_ORG_MISMATCH',
-      `发票 ${model.FIVNUMBER} 已存在（收票单 ID ${receiptIds.join('、')}），收票组织为 ${receiptOrganizations.join('、')}，报销组织为 ${orgNumber}。请核对收票组织后重试。`,
-      { invoiceNumber: model.FIVNUMBER, receiptIds, receiptOrganizations, orgNumber }
+      `发票 ${model.FIVNUMBER} 已存在（收票单 ID ${receiptIds.join('、')}），收票组织为 ${receiptOrganizations.join('、')}，报销组织为 ${orgNumber}。${organizationReason || '请核对收票组织后重试。'}`,
+      { invoiceNumber: model.FIVNUMBER, receiptIds, receiptOrganizations, orgNumber, organizationReason }
     );
   }
   if (matches.length === 0) return '';
@@ -1155,28 +1200,44 @@ async function viewKingdeeReceiptForOrganization(config, authSession, receiptId,
   return detail;
 }
 
-async function resolveKingdeeReceiptOrganization(config, authSession, detail, orgNumber) {
+async function resolveKingdeeReceiptOrganization(config, authSession, detail, orgNumber, sourceBuyerName) {
   const reference = detail.SOURCEORGID ?? detail.FSOURCEORGID;
   const actualNumber = referenceNumber(reference);
-  if (actualNumber) return actualNumber;
+  if (actualNumber) return { number: actualNumber };
 
-  const hasSourceOrganization = Object.hasOwn(detail, 'SOURCEORGID') || Object.hasOwn(detail, 'FSOURCEORGID');
-  const sourceId = detail.SOURCEORGID_Id ?? detail.FSOURCEORGID_Id ?? reference?.Id ?? reference?.FID;
-  const buyerName = String(detail.PURNAME ?? detail.FPURNAME ?? '').trim();
-  if (!hasSourceOrganization || !sameText(reference, '') || positiveId(sourceId) || !buyerName) return '';
+  const rawId = detail.SOURCEORGID_Id ?? detail.FSOURCEORGID_Id;
+  const sourceId = [rawId, reference?.Id, reference?.FID].find(positiveId);
+  const hasEmptyReference = (Object.hasOwn(detail, 'SOURCEORGID') || Object.hasOwn(detail, 'FSOURCEORGID'))
+    && (sameText(reference, '') || sameText(reference, '0'));
+  const hasEmptyId = sameText(rawId, '0') && !reference?.Name && !reference?.FName;
+  const receiptBuyer = String(detail.PURNAME ?? detail.FPURNAME ?? '').trim();
+  const buyerName = receiptBuyer || String(sourceBuyerName || '').trim();
+  if (!sourceId && !hasEmptyReference && !hasEmptyId) {
+    return { number: '', reason: '收票详情没有返回可核实的来源组织。' };
+  }
+  if (!sourceId && !buyerName) {
+    return { number: '', reason: '收票单和分贝通发票均缺少购买方名称，无法确认归属。' };
+  }
 
   const response = await postKingdeeJsonWrapper(config, BILL_QUERY_PATH, {
     data: JSON.stringify({
       FormId: 'ORG_Organizations',
-      FieldKeys: 'FNumber,FName',
-      FilterString: `FNumber = ${kingdeeFilterText(orgNumber)}`,
+      FieldKeys: 'FORGID,FNumber,FName',
+      FilterString: sourceId ? `FORGID = ${Number(sourceId)}` : `FNumber = ${kingdeeFilterText(orgNumber)}`,
       Limit: 2
     })
   }, authSession);
   const rows = await response.json();
-  if (!response.ok || !Array.isArray(rows) || rows.length !== 1 || !Array.isArray(rows[0])) return '';
-  const [number, name] = rows[0];
-  return sameText(number, orgNumber) && sameText(name, buyerName) ? orgNumber : '';
+  const [id, number, name] = Array.isArray(rows) && rows.length === 1 && Array.isArray(rows[0]) ? rows[0] : [];
+  if (!response.ok || !positiveId(id) || !String(number ?? '').trim()
+    || (sourceId && Number(id) !== Number(sourceId))) {
+    return { number: '', reason: sourceId ? `无法按组织内码 ${sourceId} 查到唯一的金蝶组织。` : '未查到唯一的金蝶报销组织基础资料。' };
+  }
+  if (sourceId) return { number: String(number).trim() };
+  if (!sameText(number, orgNumber) || !sameText(name, buyerName)) {
+    return { number: '', reason: '发票购买方与金蝶报销组织名称不一致，无法按公司默认。' };
+  }
+  return { number: orgNumber, confirmedBuyer: receiptBuyer ? '' : buyerName };
 }
 
 async function ensureKingdeeReceipt(config, authSession, receipt) {
