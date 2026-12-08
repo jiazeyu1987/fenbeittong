@@ -1207,37 +1207,27 @@ async function resolveKingdeeReceiptOrganization(config, authSession, detail, or
 
   const rawId = detail.SOURCEORGID_Id ?? detail.FSOURCEORGID_Id;
   const sourceId = [rawId, reference?.Id, reference?.FID].find(positiveId);
-  const hasEmptyReference = (Object.hasOwn(detail, 'SOURCEORGID') || Object.hasOwn(detail, 'FSOURCEORGID'))
-    && (sameText(reference, '') || sameText(reference, '0'));
-  const hasEmptyId = sameText(rawId, '0') && !reference?.Name && !reference?.FName;
   const receiptBuyer = String(detail.PURNAME ?? detail.FPURNAME ?? '').trim();
-  const buyerName = receiptBuyer || String(sourceBuyerName || '').trim();
-  if (!sourceId && !hasEmptyReference && !hasEmptyId) {
-    return { number: '', reason: '收票详情没有返回可核实的来源组织。' };
-  }
-  if (!sourceId && !buyerName) {
-    return { number: '', reason: '收票单和分贝通发票均缺少购买方名称，无法确认归属。' };
+  if (!sourceId) {
+    // Empty receipt organizations inherit the current reimbursement organization.
+    return { number: orgNumber, confirmedBuyer: receiptBuyer ? '' : String(sourceBuyerName || '').trim() };
   }
 
   const response = await postKingdeeJsonWrapper(config, BILL_QUERY_PATH, {
     data: JSON.stringify({
       FormId: 'ORG_Organizations',
       FieldKeys: 'FORGID,FNumber,FName',
-      FilterString: sourceId ? `FORGID = ${Number(sourceId)}` : `FNumber = ${kingdeeFilterText(orgNumber)}`,
+      FilterString: `FORGID = ${Number(sourceId)}`,
       Limit: 2
     })
   }, authSession);
   const rows = await response.json();
-  const [id, number, name] = Array.isArray(rows) && rows.length === 1 && Array.isArray(rows[0]) ? rows[0] : [];
+  const [id, number] = Array.isArray(rows) && rows.length === 1 && Array.isArray(rows[0]) ? rows[0] : [];
   if (!response.ok || !positiveId(id) || !String(number ?? '').trim()
-    || (sourceId && Number(id) !== Number(sourceId))) {
-    return { number: '', reason: sourceId ? `无法按组织内码 ${sourceId} 查到唯一的金蝶组织。` : '未查到唯一的金蝶报销组织基础资料。' };
+    || Number(id) !== Number(sourceId)) {
+    return { number: '', reason: `无法按组织内码 ${sourceId} 查到唯一的金蝶组织。` };
   }
-  if (sourceId) return { number: String(number).trim() };
-  if (!sameText(number, orgNumber) || !sameText(name, buyerName)) {
-    return { number: '', reason: '发票购买方与金蝶报销组织名称不一致，无法按公司默认。' };
-  }
-  return { number: orgNumber, confirmedBuyer: receiptBuyer ? '' : buyerName };
+  return { number: String(number).trim() };
 }
 
 async function ensureKingdeeReceipt(config, authSession, receipt) {
