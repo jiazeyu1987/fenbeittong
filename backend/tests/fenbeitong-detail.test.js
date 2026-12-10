@@ -13,6 +13,7 @@ test('uses the Fenbeitong submission date as the offline application date', () =
       payment_amount: 3,
       apply_state: 4,
       submit_time: '2026-07-20 09:52:23',
+      complete_time: '2026-07-21 11:12:13',
       user: { code: 'X001', name: 'Tester' },
       expenses: [
         {
@@ -40,6 +41,7 @@ test('uses the Fenbeitong submission date as the offline application date', () =
   }));
 
   assert.equal(parsed.applicationDate, '2026-07-20');
+  assert.equal(parsed.finalReviewDate, '2026-07-21');
   assert.equal(parsed.applicationDateSource, 'FENBEITONG_SUBMISSION_DATE');
   assert.equal(parsed.sourceDocumentStatus, '已审核');
   assert.deepEqual(parsed.expenses.map((expense) => expense.expenseDate), [

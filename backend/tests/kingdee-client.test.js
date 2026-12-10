@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { buildMockTemplate } from '../src/mock-template.js';
+import { previewExpenseReimbursement } from '../src/services/expense-reimbursement-workflow.js';
 import {
   clearKingdeeDepartmentNumberCacheForTest,
   clearKingdeeEmployeeNumberCacheForTest,
@@ -12,6 +15,102 @@ import {
   validateExpensePaymentBankFields,
   saveKingdeeExpenseReimbursement
 } from '../src/adapters/kingdee-client.js';
+
+test('local and production saves use their environment business-line fields and detect dropped values', async () => {
+  const restore = forceKingdeeEnv({ NODE_ENV: 'development' });
+  const previousFetch = globalThis.fetch;
+  const source = JSON.parse(readFileSync('mock-data/fenbeitong-online-bill-valid.json', 'utf8'));
+  source.data.source_contract = 'BUSINESS_BILL_LIST_AND_DETAIL';
+  let field = 'F_ora_Text_83g';
+  let savedModel;
+  let dropBusinessLine = false;
+  let saveCount = 0;
+  clearKingdeeEmployeeNumberCacheForTest();
+  globalThis.fetch = async (url, options = {}) => {
+    const path = String(url);
+    if (path.includes('ValidateUser')) return jsonResponse({ LoginResultType: 1 }, { 'Set-Cookie': 'session=test' });
+    if (path.includes('SwitchOrg')) return jsonResponse({ Result: { ResponseStatus: { IsSuccess: true } } });
+    const wrapper = JSON.parse(options.body);
+    const data = JSON.parse(wrapper.data);
+    if (path.includes('ExecuteBillQuery')) {
+      if (data.FormId === 'FIN_OTHERS') return jsonResponse([[10, 'CONTACT-01', '北京分贝通科技有限公司', '886']]);
+      if (data.FormId === 'BD_Empinfo') return jsonResponse([[11, 'EMP-01', source.data.order.employee_name, '886']]);
+      assert.equal(data.FormId, 'ER_ExpReimbursement');
+      return jsonResponse([]);
+    }
+    if (path.includes('DynamicFormService.Save')) {
+      assert.equal(wrapper.formid, 'ER_ExpReimbursement');
+      assert.equal(data.Model.FEntity[0][field], '用车');
+      const otherField = field === 'F_WSGV_Text_qtr' ? 'F_ora_Text_83g' : 'F_WSGV_Text_qtr';
+      assert.equal(Object.hasOwn(data.Model.FEntity[0], otherField), false);
+      savedModel = structuredClone(data.Model);
+      saveCount++;
+      return jsonResponse({ Result: { Id: 701, Number: savedModel.FBillNo, ResponseStatus: { IsSuccess: true } } });
+    }
+    if (path.includes('DynamicFormService.View')) {
+      if (wrapper.formid === 'BD_Empinfo') return jsonResponse({ Result: { Result: {} } });
+      assert.equal(wrapper.formid, 'ER_ExpReimbursement');
+      const model = structuredClone(savedModel);
+      model.Id = 701;
+      if (dropBusinessLine) {
+        model.FEntity[0][field] = '';
+        model.FEntity[0].F_ora_Text_83g = '用车';
+      }
+      return jsonResponse({ Result: { ResponseStatus: { IsSuccess: true }, Result: model } });
+    }
+    throw new Error(`unexpected Kingdee URL: ${url}`);
+  };
+  try {
+    for (const [environment, expectedField] of [
+      ['development', 'F_ora_Text_83g'], ['production', 'F_WSGV_Text_qtr']
+    ]) {
+      process.env.NODE_ENV = environment;
+      field = expectedField;
+      const preview = await previewExpenseReimbursement({ fixedJson: JSON.stringify(source), config: buildMockTemplate() });
+      assert.equal(preview.payload.Model.FEntity[0][field], '用车');
+      const result = await saveKingdeeExpenseReimbursement(preview.payload);
+      assert.equal(result.erpFid, '701');
+      assert.equal(result.verificationWarning, '');
+    }
+    const preview = await previewExpenseReimbursement({ fixedJson: JSON.stringify(source), config: buildMockTemplate() });
+    dropBusinessLine = true;
+    await assert.rejects(saveKingdeeExpenseReimbursement(preview.payload), (error) => (
+      error.code === 'KINGDEE_BUSINESS_LINE_MISMATCH'
+      && error.detail.savedResult.erpFid === '701'
+      && error.detail.mismatches[0].field === 'FEntity[0].F_WSGV_Text_qtr'
+    ));
+    assert.equal(saveCount, 3);
+  } finally {
+    globalThis.fetch = previousFetch;
+    clearKingdeeEmployeeNumberCacheForTest();
+    restore();
+  }
+});
+
+test('save verification checks the production business line even when the legacy field has a value', async () => {
+  const restore = forceKingdeeEnv();
+  const previousFetch = globalThis.fetch;
+  const payload = networkConflictPayload();
+  delete payload.Model.FEntity[0].F_ora_Text_83g;
+  payload.Model.FEntity[0].F_WSGV_Text_qtr = '用车';
+  const transport = networkConflictFetch({ purpose: '客户拜访' });
+  let actualLine = '';
+  globalThis.fetch = async (url) => {
+    const response = await transport(url);
+    if (!String(url).includes('DynamicFormService.View')) return response;
+    const body = await response.json();
+    body.Result.Result.ER_ExpenseReimbEntry[0].F_WSGV_Text_qtr = actualLine;
+    return jsonResponse(body);
+  };
+  try {
+    await assert.rejects(saveKingdeeExpenseReimbursement(payload), { code: 'KINGDEE_NETWORK_CONTROL_CONFLICT' });
+    actualLine = '用车';
+    assert.equal((await saveKingdeeExpenseReimbursement(payload)).erpFid, '127388');
+  } finally {
+    globalThis.fetch = previousFetch;
+    restore();
+  }
+});
 
 test('payment bank verification reads View property names and ignores non-payment bills', () => {
   const payload = { Model: { FRequestType: '1', FBankBranchT: 'Bank', FBankAccountNameT: 'Employee', FBankAccountT: '123' } };

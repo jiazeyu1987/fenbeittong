@@ -315,6 +315,7 @@ function stubKingdeeFetch() {
             FRequestDeptID: savedModel.FRequestDeptID,
             FBillTypeID: savedModel.FBillTypeID,
             FExpAmountSum: savedModel.FExpAmountSum,
+            Date: savedModel.FDate,
             F_ora_Text_qtr: savedModel.F_ora_Text_qtr,
             FRequestType: savedModel.FRequestType,
             FRealPay: savedModel.FRealPay,

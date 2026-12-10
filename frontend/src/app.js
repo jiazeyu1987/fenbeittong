@@ -72,7 +72,7 @@ const state = {
   ledgerDateRange: { field: 'expenseDate', startDate: '', endDate: '' },
   requesterQuery: { name: '', exact: false },
   selectedSourceIds: new Set(),
-  visibleColumnKeys: new Set(['status', 'sourceType', 'documentType', 'sourceCode', 'applicationDate', 'time', 'requester', 'employeeOpenBank', 'employeeAccountName', 'employeeBankAccount', 'departmentAttributionAmount', 'splitTaxAmount', 'splitExcludingTaxAmount', 'expenseCategories', 'businessLine', 'reason', 'expenseDepartment', 'department', 'startLocation', 'arrivalLocation', 'trafficType', 'purpose', 'expenseOrganization', 'paymentAmount', 'invoiceType', 'invoiceCode', 'invoiceNumber', 'invoiceIssueDate', 'sellerName', 'buyerName', 'invoiceTaxAmount', 'invoiceExcludingTaxAmount', 'invoiceTotalAmount', 'requestOrganization', 'requestPaymentAmount', 'sourceDocumentStatus', 'interfaceSource']),
+  visibleColumnKeys: new Set(['status', 'sourceType', 'documentType', 'sourceCode', 'applicationDate', 'finalReviewDate', 'time', 'requester', 'employeeOpenBank', 'employeeAccountName', 'employeeBankAccount', 'departmentAttributionAmount', 'splitTaxAmount', 'splitExcludingTaxAmount', 'expenseCategories', 'businessLine', 'reason', 'expenseDepartment', 'department', 'startLocation', 'arrivalLocation', 'trafficType', 'purpose', 'expenseOrganization', 'paymentAmount', 'invoiceType', 'invoiceCode', 'invoiceNumber', 'invoiceIssueDate', 'sellerName', 'buyerName', 'invoiceTaxAmount', 'invoiceExcludingTaxAmount', 'invoiceTotalAmount', 'requestOrganization', 'requestPaymentAmount', 'sourceDocumentStatus', 'interfaceSource']),
   sortField: 'time',
   sortDirection: 'desc',
   lastPreview: null,
@@ -99,6 +99,7 @@ const searchFieldSelect = document.querySelector('#searchFieldSelect');
 const matchModeSelect = document.querySelector('#matchModeSelect');
 const sourceSearchInput = document.querySelector('#sourceSearchInput');
 const saveStatusFilterSelect = document.querySelector('#saveStatusFilterSelect');
+const saveStatusToolbarFilterSelect = document.querySelector('#saveStatusToolbarFilterSelect');
 const requesterFilterInput = document.querySelector('#requesterFilterInput');
 const requesterSuggestions = document.querySelector('#requesterSuggestions');
 let activeRequesterOption = -1;
@@ -167,6 +168,7 @@ controls.resetLedger.addEventListener('click', () => {
   searchFieldSelect.value = 'sourceCode';
   matchModeSelect.value = 'contains';
   saveStatusFilterSelect.value = '';
+  saveStatusToolbarFilterSelect.value = '';
   requesterFilterInput.value = '';
   state.requesterQuery = { name: '', exact: false };
   closeRequesterSuggestions();
@@ -269,9 +271,15 @@ function refreshLedgerFilters() {
   state.ledgerPage = 1;
   renderSourceQueue(state.syncedDocuments);
 }
-for (const control of [saveStatusFilterSelect, sourceTypeFilterSelect]) {
-  control.addEventListener('change', refreshLedgerFilters);
-}
+saveStatusFilterSelect.addEventListener('change', () => {
+  saveStatusToolbarFilterSelect.value = saveStatusFilterSelect.value;
+  refreshLedgerFilters();
+});
+saveStatusToolbarFilterSelect.addEventListener('change', () => {
+  saveStatusFilterSelect.value = saveStatusToolbarFilterSelect.value;
+  refreshLedgerFilters();
+});
+sourceTypeFilterSelect.addEventListener('change', refreshLedgerFilters);
 for (const control of [dateFilterStart, dateFilterEnd]) {
   control.addEventListener('input', () => dateFilterEnd.setCustomValidity(''));
   control.addEventListener('keydown', (event) => {
@@ -1443,6 +1451,7 @@ function renderSourceQueue(records) {
         ${renderLedgerCell('documentType', escapeHtml(summary.documentType))}
         ${renderLedgerCell('sourceCode', escapeHtml(displaySourceCode(record)))}
         ${renderLedgerCell('applicationDate', escapeHtml(summary.applicationDate || ''))}
+        ${renderLedgerCell('finalReviewDate', escapeHtml(summary.finalReviewDate || ''))}
         ${renderLedgerCell('time', escapeHtml(summary.paymentDate || ''))}
         ${renderLedgerCell('requester', escapeHtml(displayRequester(record, summary.requester)))}
         ${renderLedgerCell('employeeOpenBank', escapeHtml(summary.employeeOpenBank))}
@@ -1522,19 +1531,22 @@ function filterLedgerRecords(records) {
   const { name: requesterKeyword, exact: exactRequester } = state.requesterQuery;
   const { field, startDate, endDate } = state.ledgerDateRange;
   const statusFilter = saveStatusFilterSelect.value;
+  const toolbarStatusFilter = saveStatusToolbarFilterSelect.value;
   return expandLedgerRecords(records).filter((record) => {
     const summary = buildSourceSummary(record);
     const savedToErp = state.pushedSourceIds.has(record.sourceId);
     const unverified = !savedToErp && state.unverifiedErpSourceIds.has(record.sourceId);
-    if (statusFilter === 'saved' && !savedToErp) return false;
-    if (statusFilter === 'unsaved' && (savedToErp || unverified)) return false;
-    if (statusFilter === 'unverified' && !unverified) return false;
+    if ((toolbarStatusFilter || statusFilter) === 'saved' && !savedToErp) return false;
+    if ((toolbarStatusFilter || statusFilter) === 'unsaved' && (savedToErp || unverified)) return false;
+    if ((toolbarStatusFilter || statusFilter) === 'unverified' && !unverified) return false;
     if (requesterKeyword && !matchesLedgerQuery(displayRequester(record, summary.requester).toLowerCase(),
       requesterKeyword, exactRequester ? 'equals' : 'contains')) return false;
     if (sourceTypeFilterSelect.value && record.sourceType !== sourceTypeFilterSelect.value) {
       return false;
     }
-    const filterDate = dateOnly(field === 'applicationDate' ? summary.applicationDate : summary.paymentDate);
+    const filterDate = dateOnly(field === 'applicationDate'
+      ? summary.applicationDate
+      : field === 'finalReviewDate' ? summary.finalReviewDate : summary.paymentDate);
     if ((startDate || endDate) && (!filterDate
       || (startDate && filterDate < startDate) || (endDate && filterDate > endDate))) {
       return false;
@@ -1643,6 +1655,7 @@ function ledgerSortValue(record, field) {
   if (field === 'departmentAttributionAmount') return Number(summary.departmentAttributionAmount || 0);
   if (field === 'sourceCode') return String(displaySourceCode(record) || '');
   if (field === 'applicationDate') return Date.parse(summary.applicationDate || '') || 0;
+  if (field === 'finalReviewDate') return Date.parse(summary.finalReviewDate || '') || 0;
   return Date.parse(summary.paymentDate || '') || 0;
 }
 
@@ -1674,7 +1687,8 @@ function ledgerColumnDefinitions() {
     { key: 'sourceType', label: '来源类型' },
     { key: 'documentType', label: '单据类型' },
     { key: 'sourceCode', label: '来源单号' },
-    { key: 'applicationDate', label: '申请日期' },
+    { key: 'applicationDate', label: '提交日期' },
+    { key: 'finalReviewDate', label: '终审日期' },
     { key: 'time', label: '费用发生日期' },
     { key: 'requester', label: '报销人' },
     { key: 'employeeOpenBank', label: '开户银行' },
@@ -1819,6 +1833,7 @@ async function exportLedgerCsv() {
         businessLine: summary.businessLine,
         interfaceSource: record.mockReplacement ? '接口未启用' : '正式接口',
         applicationDate: summary.applicationDate || '',
+        finalReviewDate: summary.finalReviewDate || '',
         time: summary.paymentDate || ''
       };
       return definitions.map((definition) => values[definition.key]);
@@ -2094,6 +2109,7 @@ function buildSourceSummary(record) {
       paymentAmount: record.paymentAmount,
       businessLine: record.businessLine || '',
       applicationDate: sourceApplicationDate(record, data),
+      finalReviewDate: sourceFinalReviewDate(record, data),
       paymentDate: expense
         ? expense.expenseDate
         : record.sourceType === 'ONLINE_MONTHLY_BILL'
@@ -2101,7 +2117,7 @@ function buildSourceSummary(record) {
           : record.paymentDate || dateOnly(data.payment_time || data.pay_time || data.payment_date || data.reimburse_time || '')
     };
   } catch {
-    return { sourceKindName: '', sourceForm: '', documentType: '', reason: '', requester: '-', employeeOpenBank: '', employeeAccountName: '', employeeBankAccount: '', department: '-', expenseCategories: 'JSON解析失败', startLocation: '', arrivalLocation: '', trafficType: '', purpose: '', expenseDepartment: '', totalAmount: 0, splitTaxAmount: null, splitExcludingTaxAmount: null, taxMappingComplete: false, documentTaxMappingComplete: false, departmentAttributionAmount: 0, invoiceType: '', invoiceCode: '', invoiceNumber: '', invoiceIssueDate: '', sellerName: '', buyerName: '', invoiceTaxAmount: null, invoiceExcludingTaxAmount: null, invoiceTotalAmount: null, requestOrganization: '', requestPaymentAmount: null, sourceDocumentStatus: '', expenseOrganization: '', paymentAmount: null, businessLine: '', applicationDate: '', paymentDate: '' };
+    return { sourceKindName: '', sourceForm: '', documentType: '', reason: '', requester: '-', employeeOpenBank: '', employeeAccountName: '', employeeBankAccount: '', department: '-', expenseCategories: 'JSON解析失败', startLocation: '', arrivalLocation: '', trafficType: '', purpose: '', expenseDepartment: '', totalAmount: 0, splitTaxAmount: null, splitExcludingTaxAmount: null, taxMappingComplete: false, documentTaxMappingComplete: false, departmentAttributionAmount: 0, invoiceType: '', invoiceCode: '', invoiceNumber: '', invoiceIssueDate: '', sellerName: '', buyerName: '', invoiceTaxAmount: null, invoiceExcludingTaxAmount: null, invoiceTotalAmount: null, requestOrganization: '', requestPaymentAmount: null, sourceDocumentStatus: '', expenseOrganization: '', paymentAmount: null, businessLine: '', applicationDate: '', finalReviewDate: '', paymentDate: '' };
   }
 }
 
@@ -2381,6 +2397,21 @@ function sourceApplicationDate(record, data) {
     || data.create_time
     || data.apply_time
   ) || record.applicationDate || '';
+}
+
+function sourceFinalReviewDate(record, data) {
+  if (record.sourceType === 'ONLINE_MONTHLY_BILL' || data.source_kind === 'ONLINE_MONTHLY_BILL') {
+    return sourceApplicationDate(record, data);
+  }
+  return dateOnly(data.final_approve_time
+    || data.final_approval_time
+    || data.final_audit_time
+    || data.audit_pass_time
+    || data.complete_time
+    || data.approve_time
+    || data.approval_time
+    || data.audit_time
+    || data.last_approve_time);
 }
 
 function queueStatus(record) {

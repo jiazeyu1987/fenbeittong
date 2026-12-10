@@ -105,6 +105,7 @@ test('finance toolbar controls each produce observable E2E effects', async () =>
     assert.ok(await requesterOptions.isHidden());
     assert.equal(await requesterInput.getAttribute('list'), null);
     await page.click('#resetButton');
+    assert.equal(await page.inputValue('#dateFilterField'), 'finalReviewDate');
     const expenseDate = (await columnTexts(page, 'time')).find(value => /^\d{4}-\d{2}-\d{2}/.test(value)).slice(0, 10);
     await page.fill('#dateFilterStart', expenseDate);
     await page.fill('#dateFilterEnd', expenseDate);
@@ -126,16 +127,17 @@ test('finance toolbar controls each produce observable E2E effects', async () =>
     await page.fill('#dateFilterStart', applicationDate);
     await page.fill('#dateFilterEnd', applicationDate);
     await page.click('#applyDateFilterButton');
-    await expectTotal(page, 'Total 0 ·');
+    await expectTotal(page, 'Total 1 ·');
+    assert.equal(await firstCellText(page, 'finalReviewDate'), applicationDate);
     await page.selectOption('#dateFilterField', 'applicationDate');
-    await expectTotal(page, 'Total 0 ·');
+    await expectTotal(page, 'Total 1 ·');
     await page.click('#applyDateFilterButton');
     await expectTotal(page, 'Total 1 ·');
     assert.equal(await firstCellText(page, 'applicationDate'), applicationDate);
     assert.ok((await firstCellText(page, 'time')).startsWith(billExpenseDate));
     await page.click('#resetButton');
     await expectTotal(page, `Total ${ledgerTotal}`);
-    assert.equal(await page.inputValue('#dateFilterField'), 'expenseDate');
+    assert.equal(await page.inputValue('#dateFilterField'), 'finalReviewDate');
 
     await page.selectOption('#searchFieldSelect', 'requester');
     await page.selectOption('#matchModeSelect', 'contains');
@@ -266,9 +268,15 @@ test('finance toolbar controls each produce observable E2E effects', async () =>
     assert.equal(await page.locator('#selectAllRowsCheckbox').isChecked(), true);
 
     const savedFilter = page.locator('#saveStatusFilterSelect');
-    await savedFilter.selectOption('saved');
+    await page.locator('#saveStatusToolbarFilterSelect').selectOption('saved');
+    assert.equal(await savedFilter.inputValue(), 'saved');
     const savedStatuses = await columnTexts(page, 'status');
     assert.ok(savedStatuses.length >= 2 && savedStatuses.every((text) => text === '已保存ERP'));
+    await page.selectOption('#sourceTypeFilterSelect', 'OFFLINE_REIMBURSEMENT');
+    const combinedStatuses = await columnTexts(page, 'status');
+    assert.ok(combinedStatuses.length > 0 && combinedStatuses.every((text) => text === '已保存ERP'));
+    assert.ok((await columnTexts(page, 'sourceType')).every((text) => text.includes('线下报销')));
+    await page.selectOption('#sourceTypeFilterSelect', '');
     const beforeDeletion = await rowCount(page);
     const removed = pushedRecords.data.find(record => record.processStage === 'ERP_EXPENSE_REIMBURSEMENT_SAVED');
     removedErpIds.add(String(removed.erpFid));
@@ -500,6 +508,7 @@ function stubKingdeeFetch(removedErpIds) {
             FRequestDeptID: model.FRequestDeptID,
             FBillTypeID: model.FBillTypeID,
             FExpAmountSum: model.FExpAmountSum,
+            Date: model.FDate,
             F_ora_Text_qtr: model.F_ora_Text_qtr,
             FRequestType: model.FRequestType,
             FRealPay: model.FRealPay,

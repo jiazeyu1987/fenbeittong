@@ -777,7 +777,8 @@ function buildLocalCsvOfflineGroupInput(input, selected, syncedDocuments) {
     sourceIds: records.map((record) => record.sourceId),
     sourceCodeValue: sourceCode,
     sourceTypeValue: synchronizedSourceTypeValue(selected),
-    documentDate: selected.applicationDate || input.documentDate,
+    documentDate: selected.finalReviewDate || selected.applicationDate || input.documentDate,
+    submitDate: selected.applicationDate || input.submitDate,
     fixedJson: JSON.stringify({
       code: 0,
       msg: 'success',

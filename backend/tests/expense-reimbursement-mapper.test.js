@@ -51,6 +51,20 @@ test('maps Fenbeitong detail directly to ER_ExpReimbursement', () => {
   assert.doesNotMatch(JSON.stringify(preview.payload), /GL_VOUCHER|FAccountBookID|FVOUCHERGROUPID|FDEBIT|FCREDIT|FVOUCHERID/);
 });
 
+test('maps offline final approval date and submission date to separate Kingdee fields', () => {
+  const config = buildMockTemplate();
+  const source = JSON.parse(config.mockFixedJson);
+  source.data.final_approve_time = '2026-07-12 16:30:00';
+  const preview = buildExpenseReimbursementPreview({
+    fixedJson: JSON.stringify(source),
+    config
+  });
+
+  assert.equal(preview.payload.Model.FDate, '2026-07-12');
+  assert.equal(preview.payload.Model.FEntity[0].F_ora_Date_83g, '2026-07-11');
+  assert.equal(preview.sourceSummary.finalReviewDate, '2026-07-12');
+});
+
 test('maps ERP employee bank details to header and every payment entry without changing other fields', () => {
   const config = buildMockTemplate();
   config.expenseReimbursementSettlementTypeNumber = 'OTHER';
@@ -141,6 +155,35 @@ test('uses exact full-invoice values when Fenbeitong split fields do not balance
   );
   assert.equal(preview.expenseEntries[0].sourceSplitTaxAmount, 6.1);
   assert.equal(preview.expenseEntries[0].sourceSplitExcludingTaxAmount, 101.89);
+});
+
+test('maps local and production business-line fields and preserves blank source values', () => {
+  const previousEnvironment = process.env.NODE_ENV;
+  const config = buildMockTemplate();
+  try {
+    for (const [environment, field, otherField] of [
+      ['development', 'F_ora_Text_83g', 'F_WSGV_Text_qtr'],
+      ['production', 'F_WSGV_Text_qtr', 'F_ora_Text_83g']
+    ]) {
+      process.env.NODE_ENV = environment;
+      const online = buildExpenseReimbursementPreview({
+        fixedJson: readFileSync('mock-data/fenbeitong-online-bill-valid.json', 'utf8'),
+        documentDate: '2026-01-01',
+        config
+      });
+      assert.equal(online.payload.Model.FEntity[0][field], '用车');
+      assert.equal(Object.hasOwn(online.payload.Model.FEntity[0], otherField), false);
+      const offline = buildExpenseReimbursementPreview({
+        fixedJson: config.mockFixedJson,
+        documentDate: '2026-01-01',
+        config
+      });
+      assert.ok(offline.payload.Model.FEntity.every((entry) => entry[field] === ''));
+    }
+  } finally {
+    if (previousEnvironment === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousEnvironment;
+  }
 });
 
 test('maps online monthly bill fields and preserves intentional blanks', () => {

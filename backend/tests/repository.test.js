@@ -739,13 +739,14 @@ test('failed forced regeneration restores the previous ERP voucher', () => {
   assert.equal(restored.lastErpRetryErrorCode, 'KINGDEE_SAVE_FAILED');
 });
 
-test('bank verification failure retains the saved ID without marking success and retry completes the same bill', () => {
+for (const code of ['KINGDEE_PAYMENT_BANK_FIELDS_MISMATCH', 'KINGDEE_BUSINESS_LINE_MISMATCH']) {
+test(`${code} retains the saved ID without marking success and retry completes the same bill`, () => {
   resetRepository();
   const config = buildMockTemplate();
   const preview = buildVoucherPreview({ fixedJson: config.mockFixedJson, config });
   savePreparedRecord(preview);
   const result = { simulated: false, mockReplacement: false, mode: 'real', erpFid: '77', erpNumber: 'BANK-TEST', documentStatus: 'A' };
-  const error = { code: 'KINGDEE_PAYMENT_BANK_FIELDS_MISMATCH', message: '银行字段校验失败', detail: { savedResult: result } };
+  const error = { code, message: '保存后字段校验失败', detail: { savedResult: result } };
   preserveKingdeeSaveVerificationFailure(preview.sourceId, error);
   clearStateCacheForTest();
   const pending = findPreparedRecord(preview.sourceId);
@@ -760,6 +761,7 @@ test('bank verification failure retains the saved ID without marking success and
   assert.equal(saved.erpFid, '77');
   assert.equal(saved.lastErpRetryErrorCode, '');
 });
+}
 
 test('monthly save replaces one earlier per-order process record without leaving a duplicate', () => {
   resetRepository();

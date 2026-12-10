@@ -386,6 +386,7 @@ function buildSyncedRecord(state, document, batchId, options) {
     reason: normalized.reason,
     applicationDate: normalized.applicationDate,
     applicationDateSource: normalized.applicationDateSource || '',
+    finalReviewDate: normalized.finalReviewDate || '',
     paymentDate: normalized.sourceKind === 'ONLINE_MONTHLY_BILL'
       ? onlineExpenseDate
       : normalized.applicationDate,
@@ -475,6 +476,7 @@ function normalizeSyncedDocument(document) {
     documentType: firstText(data.reimburse_type?.name, data.reimburse_type, data.type),
     reason: firstText(data.apply_reason, data.apply_remark),
     applicationDate: dateOnly(firstText(data.submit_time, data.create_time, data.apply_time, data.payment_time)),
+    finalReviewDate: dateOnly(firstText(data.final_approve_time, data.final_approval_time, data.final_audit_time, data.audit_pass_time, data.complete_time, data.approve_time, data.approval_time, data.audit_time, data.last_approve_time)),
     totalAmount: legacy.totalAmount,
     departmentAttributionAmount: legacy.departmentAttributionAmount,
     requestPaymentAmount: legacy.departmentAttributionAmount,
@@ -918,7 +920,10 @@ export function markPushedToErp(sourceId, erpResult, options = {}) {
 }
 
 export function isKingdeeSaveVerificationFailure(code) {
-  return code === 'KINGDEE_PAYMENT_BANK_FIELDS_MISMATCH' || code === 'KINGDEE_RECEIPT_LINK_MISMATCH';
+  return code === 'KINGDEE_PAYMENT_BANK_FIELDS_MISMATCH'
+    || code === 'KINGDEE_RECEIPT_LINK_MISMATCH'
+    || code === 'KINGDEE_BUSINESS_LINE_MISMATCH'
+    || code === 'KINGDEE_SOURCE_DATES_MISMATCH';
 }
 
 export function preserveKingdeeSaveVerificationFailure(sourceId, error) {
@@ -944,7 +949,9 @@ export function preserveKingdeeSaveVerificationFailure(sourceId, error) {
     lastErpRetryErrorAt: now(),
     updateTime: now()
   };
-  const action = error.code === 'KINGDEE_RECEIPT_LINK_MISMATCH' ? 'ERP_RECEIPT_LINK_VERIFY' : 'ERP_PAYMENT_BANK_VERIFY';
+  const action = error.code === 'KINGDEE_RECEIPT_LINK_MISMATCH' ? 'ERP_RECEIPT_LINK_VERIFY'
+    : error.code === 'KINGDEE_SOURCE_DATES_MISMATCH' ? 'ERP_SOURCE_DATES_VERIFY'
+      : error.code === 'KINGDEE_BUSINESS_LINE_MISMATCH' ? 'ERP_BUSINESS_LINE_VERIFY' : 'ERP_PAYMENT_BANK_VERIFY';
   appendOperation(state, action, 'FAILED', {
     sourceId, erpFid: result.erpFid, erpNumber: result.erpNumber, code: error.code
   });

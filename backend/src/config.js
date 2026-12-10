@@ -13,6 +13,10 @@ const DEFAULT_KINGDEE_ACCOUNT_KEY = 'current';
 export const DEFAULT_KINGDEE_ACCT_ID_KEY = 'puhui-6977227150362f';
 let envLoaded = false;
 
+export function getKingdeeBusinessLineField() {
+  return process.env.NODE_ENV === 'production' ? 'F_WSGV_Text_qtr' : 'F_ora_Text_83g';
+}
+
 export function loadLocalEnv() {
   if (envLoaded) {
     return;

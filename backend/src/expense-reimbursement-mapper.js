@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parseFenbeitongDetail } from './fenbeitong-detail.js';
+import { getKingdeeBusinessLineField } from './config.js';
 
 const KINGDEE_EXPENSE_ITEM_NUMBERS = Object.freeze({
   TRAVEL: 'CI011',
@@ -76,10 +77,11 @@ export function buildExpenseReimbursementPreview(input) {
     && employeeBankDetails.bankAccount
   );
   const document = parseFenbeitongDetail(input.fixedJson);
+  document.applicationDate ||= input.submitDate || input.documentDate || '';
   const onlineContactUnit = document.sourceKind === 'ONLINE_MONTHLY_BILL'
     ? normalizeOnlineContactUnit(input.onlineContactUnit || ONLINE_CONTACT_UNIT)
     : null;
-  const documentDate = requiredDate(document.applicationDate || input.documentDate, 'documentDate');
+  const documentDate = requiredDate(document.finalReviewDate || document.applicationDate || input.documentDate, 'documentDate');
   const employeeNumber = resolveEmployeeNumber(config, document);
   const requestOrgNumber = resolveOrganizationNumber(config, document.requestOrganizationCode, document.requestOrganizationName);
   const expenseOrgNumber = resolveOrganizationNumber(config, document.expenseOrganizationCode, document.expenseOrganizationName);
@@ -322,6 +324,7 @@ export function buildExpenseReimbursementPreview(input) {
       departmentNumber,
       reason: document.reason,
       applicationDate: document.applicationDate,
+      finalReviewDate: document.finalReviewDate,
       requestOrganization: document.requestOrganizationName || document.requestOrganizationCode,
       requestOrgNumber,
       reimbursementAmount: totalAmount,
@@ -402,6 +405,7 @@ function buildExpenseEntry({ config, document, documentDate, departmentNumber, c
       }
     : {};
   return {
+    F_ora_Date_83g: document.applicationDate || '',
     FExpID: numberReference(expenseItemNumber),
     // Kingdee only renders tax and net-of-tax columns for VAT invoice rows.
     // Fenbeitong invoice-backed expenses therefore use the VAT mode even
@@ -444,7 +448,7 @@ function buildExpenseEntry({ config, document, documentDate, departmentNumber, c
     F_PAEZ_Text: kingdeeCustomText(expense.startLocation, 50),
     F_PAEZ_Text1: kingdeeCustomText(expense.trafficType, 50),
     F_ora_Text: kingdeeCustomText(expense.arrivalLocation, 50),
-    F_ora_Text_83g: kingdeeCustomText(
+    [getKingdeeBusinessLineField()]: kingdeeCustomText(
       expense.businessLine || document.businessLine,
       50
     )

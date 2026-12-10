@@ -900,6 +900,50 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
   const viewBody = await viewSavedExpenseReimbursement(config, authSession, identifiers.erpFid);
   try {
     validateExpensePaymentBankFields(activePayload, viewBody);
+    const savedModel = viewBody?.Result?.Result || {};
+    const dateMismatches = [
+      ['FDate', activePayload.Model.FDate, savedModel.Date ?? savedModel.FDate]
+    ].filter(([, expected, actual]) => expected && !sameText(actual, expected, true))
+      .map(([field, expected, actual]) => ({ field, expected, actual: actual || '' }));
+    const actualDateEntries = savedModel.ER_ExpenseReimbEntry || savedModel.FEntity || [];
+    const expectedDateEntries = activePayload.Model.FEntity || [];
+    for (let index = 0; index < expectedDateEntries.length; index += 1) {
+      const expectedDate = expectedDateEntries[index].F_ora_Date_83g;
+      const actualDate = actualDateEntries[index]?.F_ora_Date_83g;
+      if (expectedDate && !sameText(actualDate, expectedDate, true)) {
+        dateMismatches.push({
+          field: `FEntity[${index}].F_ora_Date_83g`,
+          expected: expectedDate,
+          actual: actualDate || ''
+        });
+      }
+    }
+    if (dateMismatches.length) {
+      throw dependencyError(
+        'KINGDEE_SOURCE_DATES_MISMATCH',
+        '金蝶已保存报销单，但申请日期或提交日期回读值与来源不一致。',
+        { mismatches: dateMismatches }
+      );
+    }
+    const actualEntries = viewBody?.Result?.Result?.ER_ExpenseReimbEntry
+      || viewBody?.Result?.Result?.FEntity || [];
+    const businessLineMismatches = (activePayload.Model.FEntity || []).flatMap((entry, index) => (
+      ['F_WSGV_Text_qtr', 'F_ora_Text_83g']
+        .filter((field) => Object.hasOwn(entry, field)
+          && !sameText(actualEntries[index]?.[field], entry[field]))
+        .map((field) => ({
+          field: `FEntity[${index}].${field}`,
+          expected: entry[field],
+          actual: actualEntries[index]?.[field] || ''
+        }))
+    ));
+    if (businessLineMismatches.length) {
+      throw dependencyError(
+        'KINGDEE_BUSINESS_LINE_MISMATCH',
+        '金蝶已保存报销单，但业务线回读值与来源不一致，请更新原单重试。',
+        { mismatches: businessLineMismatches }
+      );
+    }
     const actualReceiptIds = linkedReceiptIds(viewBody);
     if (receipts.some((receipt) => !actualReceiptIds.has(receipt.id))) {
       throw dependencyError(
@@ -1587,7 +1631,9 @@ function matchesExpenseReimbursementEntries(expectedEntries, actualEntries) {
       && (!referenceNumber(expected.FExpenseDeptEntryID)
         || referenceNumber(actual.ExpenseDeptEntryID || actual.FExpenseDeptEntryID)
           === referenceNumber(expected.FExpenseDeptEntryID))
-      && sameText(actual.F_ora_Text_83g, expected.F_ora_Text_83g);
+      && ['F_ora_Text_83g', 'F_WSGV_Text_qtr'].every((field) => (
+        !Object.hasOwn(expected, field) || sameText(actual[field], expected[field])
+      ));
   });
 }
 

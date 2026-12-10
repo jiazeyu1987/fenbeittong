@@ -240,6 +240,7 @@ test('ledger fields follow the approved interface-field order everywhere', () =>
     'documentType',
     'sourceCode',
     'applicationDate',
+    'finalReviewDate',
     'time',
     'requester',
     'employeeOpenBank',
@@ -356,7 +357,7 @@ test('ledger supports requester/source filters and filtered amount totals', () =
   assert.match(html, /id="sourceTypeFilterSelect"[\s\S]*全部来源类型/);
   assert.match(html, /value="OFFLINE_REIMBURSEMENT">线下报销 · 费用明细/);
   assert.match(html, /value="ONLINE_MONTHLY_BILL">线上月结 · 月度账单/);
-  assert.match(html, /id="dateFilterField"[^>]*>[\s\S]*value="expenseDate">费用发生日期[\s\S]*value="applicationDate">申请日期/);
+  assert.match(html, /id="dateFilterField"[^>]*>[\s\S]*value="finalReviewDate">终审日期[\s\S]*value="applicationDate">提交日期/);
   assert.match(html, /id="dateFilterStart" type="date"[\s\S]*id="dateFilterEnd" type="date"/);
   assert.match(html, /id="applyDateFilterButton"[^>]*>确认日期<\/button>/);
   assert.match(html, /id="sourceQueueTotals"/);
@@ -366,9 +367,9 @@ test('ledger supports requester/source filters and filtered amount totals', () =
   assert.match(app, /requesterFilterInput\.value/);
   assert.match(app, /sourceTypeFilterSelect\.value/);
   assert.match(app, /\['ONLINE_MONTHLY_BILL', '线上月结 · 月度账单'\]/);
-  assert.match(app, /field === 'applicationDate' \? summary\.applicationDate : summary\.paymentDate/);
+  assert.match(app, /field === 'applicationDate'[\s\S]*summary\.finalReviewDate/);
   assert.match(app, /filterDate < startDate[\s\S]*filterDate > endDate/);
-  assert.match(app, /control\.addEventListener\('change', refreshLedgerFilters\)/);
+  assert.match(app, /saveStatusToolbarFilterSelect\.addEventListener\('change', \(\) =>/);
   assert.match(app, /function clearLedgerSelection\(reason\)/);
   assert.match(app, /filteredSourceIds\.has\(record\.sourceId\)/);
   for (const key of [
@@ -427,7 +428,8 @@ test('Fenbeitong columns use canonical synchronized business fields', () => {
   assert.match(html, /title="对应分贝通可抵扣税额"/);
   assert.match(html, /title="对应分贝通未税金额"/);
   assert.match(html, /title="对应分贝通费用归属部门金额"/);
-  assert.match(html, /data-column-key="applicationDate"[^>]*>[\s\S]*?申请日期/);
+  assert.match(html, /data-column-key="applicationDate"[^>]*>[\s\S]*?提交日期/);
+  assert.match(html, /data-column-key="finalReviewDate"[^>]*>[\s\S]*?终审日期/);
   assert.match(html, /data-column-key="time"[^>]*>[\s\S]*?费用发生日期/);
   assert.doesNotMatch(html, /更新时间/);
   assert.match(app, /record\.paymentDate/);

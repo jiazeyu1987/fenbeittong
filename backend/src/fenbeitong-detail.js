@@ -31,6 +31,17 @@ export function parseFenbeitongDetail(fixedJson) {
     data.create_time,
     data.apply_time
   ));
+  const finalReviewDate = dateOnly(firstText(
+    data.final_approve_time,
+    data.final_approval_time,
+    data.final_audit_time,
+    data.audit_pass_time,
+    data.complete_time,
+    data.approve_time,
+    data.approval_time,
+    data.audit_time,
+    data.last_approve_time
+  ));
   const expenseTotalAmount = round(expenses.reduce((sum, expense) => sum + expense.amount, 0));
   const departmentAttributionAmount = round(expenses.reduce((sum, expense) => sum + expense.departmentAttributionAmount, 0));
   const requestDepartment = expenses.find((expense) => expense.attributionDepartmentCode || expense.attributionDepartmentName);
@@ -56,6 +67,7 @@ export function parseFenbeitongDetail(fixedJson) {
     reason: reimbursementReason || data.apply_reason || data.apply_remark || data.reimb_code,
     applicationDate: submissionDate,
     applicationDateSource: 'FENBEITONG_SUBMISSION_DATE',
+    finalReviewDate,
     userCode: String(person.code || ''),
     userName: String(person.name || person.code || ''),
     departmentCode: String(approvalDepartment.code || person.department_code || requestDepartment?.attributionDepartmentCode || ''),
@@ -123,6 +135,7 @@ function parseOnlineMonthlyBill(data) {
     reason: reason || firstText(row.reason, billNumber),
     applicationDate: billDate,
     applicationDateSource: 'FENBEITONG_MONTHLY_SETTLEMENT_DATE',
+    finalReviewDate: billDate,
     userCode: onlineEmployeeCode(row),
     userName: applicantName,
     departmentCode: directDepartment.code,

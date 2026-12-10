@@ -64,10 +64,17 @@
               <option value="OFFLINE_REIMBURSEMENT">线下报销 · 费用明细</option>
               <option value="ONLINE_MONTHLY_BILL">线上月结 · 月度账单</option>
             </select>
+            <select id="saveStatusToolbarFilterSelect" class="ledger-quick-filter" aria-label="按处理状态筛选">
+              <option value="">全部处理状态</option>
+              <option value="saved">已保存ERP</option>
+              <option value="unsaved">未保存</option>
+              <option value="unverified">待核对ERP</option>
+            </select>
             <div class="ledger-date-range" role="group" aria-label="日期范围筛选">
               <select id="dateFilterField" aria-label="日期筛选字段">
+                <option value="finalReviewDate">终审日期</option>
+                <option value="applicationDate">提交日期</option>
                 <option value="expenseDate">费用发生日期</option>
-                <option value="applicationDate">申请日期</option>
               </select>
               <label>从 <input id="dateFilterStart" type="date" aria-label="筛选开始日期" /></label>
               <label>至 <input id="dateFilterEnd" type="date" aria-label="筛选结束日期" /></label>
@@ -158,7 +165,8 @@
         <label><input type="checkbox" data-column-toggle="sourceType" checked />来源类型</label>
         <label><input type="checkbox" data-column-toggle="documentType" checked />单据类型</label>
         <label><input type="checkbox" data-column-toggle="sourceCode" checked />&#x6765;&#x6E90;&#x5355;&#x53F7;</label>
-        <label><input type="checkbox" data-column-toggle="applicationDate" checked />申请日期</label>
+        <label><input type="checkbox" data-column-toggle="applicationDate" checked />提交日期</label>
+        <label><input type="checkbox" data-column-toggle="finalReviewDate" checked />终审日期</label>
         <label><input type="checkbox" data-column-toggle="time" checked />费用发生日期</label>
         <label><input type="checkbox" data-column-toggle="requester" checked />&#x62A5;&#x9500;&#x4EBA;</label>
         <label><input type="checkbox" data-column-toggle="employeeOpenBank" checked />开户银行</label>
@@ -280,7 +288,8 @@
               <th data-column-key="sourceType">来源类型</th>
               <th data-column-key="documentType">单据类型</th>
               <th data-column-key="sourceCode"><button class="sort-header" data-sort-field="sourceCode" type="button">来源单号</button></th>
-              <th data-column-key="applicationDate"><button class="sort-header" data-sort-field="applicationDate" type="button">申请日期</button></th>
+              <th data-column-key="applicationDate"><button class="sort-header" data-sort-field="applicationDate" type="button">提交日期</button></th>
+              <th data-column-key="finalReviewDate"><button class="sort-header" data-sort-field="finalReviewDate" type="button">终审日期</button></th>
               <th data-column-key="time"><button class="sort-header" data-sort-field="time" type="button">费用发生日期</button></th>
               <th data-column-key="requester">报销人</th>
               <th data-column-key="employeeOpenBank">开户银行</th>

@@ -35,7 +35,7 @@ every row must satisfy `enterprise payment = tax + excluding tax`.
 The ERP payload never substitutes missing dates, locations, purpose, tax, or
 excluding-tax values. Source-provided blank cells stay blank.
 
-`FDate`, `FProposerID`, `FRequestDeptID`, `FOrgID`, `FExpenseOrgId`, totals and `FEntity` fields receive the mapped values. The source status is retained separately because Kingdee's `FDocumentStatus` must remain `Z` (draft) on Save. Kingdee metadata confirms the dedicated business-line field is `F_ora_Text_83g`.
+`FDate` takes the offline final approval time or online enterprise bill date. QueryBusinessInfo confirms the account's custom 提交日期 field is `FEntity[].F_ora_Date_83g` (entity `FEntity`); the source submission date is written to every detail row. Save verification reads both dates back from the header and detail entities. The workbench shows these as 终审日期 and 提交日期. `FProposerID`, `FRequestDeptID`, `FOrgID`, `FExpenseOrgId`, totals and `FEntity` fields receive the mapped values. The source status is retained separately because Kingdee's `FDocumentStatus` must remain `Z` (draft) on Save. Local runs write the business line to `FEntity[].F_ora_Text_83g`. Production runs (`NODE_ENV=production`, set by the deployed backend service) write to `FEntity[].F_WSGV_Text_qtr`. Save verification reads the same field that was written. Missing source business-line values remain blank.
 
 Blank date, location and purpose cells stay empty. For legacy online order snapshots whose
 reference deductible/non-deductible fields are absent or incorrectly stored as `0/0`, the
