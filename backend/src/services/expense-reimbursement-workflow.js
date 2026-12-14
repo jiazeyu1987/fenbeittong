@@ -4,6 +4,7 @@ import {
   findKingdeeEmployeeNumberByName,
   findKingdeeOtherContactUnitByName,
   getKingdeeEmployeeBankDetails,
+  getKingdeeSubmissionDateField,
   queryKingdeeExpenseReimbursementHeaders,
   resolveKingdeeExpenseReimbursementFid,
   saveKingdeeExpenseReimbursement,
@@ -12,7 +13,7 @@ import {
   updateKingdeeExpenseReimbursementContactUnit,
   updateKingdeeExpenseReimbursementSourceType
 } from '../adapters/kingdee-client.js';
-import { getAppConfig } from '../config.js';
+import { getAppConfig, getEffectiveKingdeeConfig } from '../config.js';
 import { AppError } from '../errors.js';
 import { buildExpenseReimbursementPreview } from '../expense-reimbursement-mapper.js';
 import { parseFenbeitongDetail } from '../fenbeitong-detail.js';
@@ -92,7 +93,11 @@ export async function previewExpenseReimbursement(input) {
 export async function verifyExpenseReimbursementSaveStatus(records, acctIdKey) {
   const byOrganization = new Map();
   for (const record of records) {
-    if (record.kingdeeAcctIdKey !== acctIdKey || !isRealPushedRecord(record)) continue;
+    if (record.kingdeeAcctIdKey !== acctIdKey) continue;
+    const pending = isKingdeeSaveVerificationFailure(record.lastErpRetryErrorCode)
+      && record.erpFid && record.erpNumber && record.erpMode === 'real';
+    if (!isRealPushedRecord(record) && !pending) continue;
+    record.erpVerificationPending = Boolean(pending);
     record.erpSaveStatus = 'unverified';
     let orgNumber;
     try {
@@ -119,7 +124,8 @@ export async function verifyExpenseReimbursementSaveStatus(records, acctIdKey) {
         for (const record of batch) {
           const number = ids.get(Number(record.erpFid));
           record.erpSaveStatus = number === String(record.erpNumber).trim()
-            ? 'confirmed' : number === undefined ? 'missing' : 'unverified';
+            ? record.erpVerificationPending ? 'saved_pending_verification' : 'confirmed'
+            : number === undefined ? 'missing' : 'unverified';
         }
       } catch {
         // Leave unavailable checks unverified so an ERP outage does not hide the ledger.
@@ -129,17 +135,20 @@ export async function verifyExpenseReimbursementSaveStatus(records, acctIdKey) {
   return records;
 }
 
-export async function prepareExpenseReimbursement(input) {
-  const preview = await previewExpenseReimbursement(input);
-  const acctIdKey = input.kingdeeAcctIdKey || getKingdeeAcctIdSelection();
-  const previous = listPreparedKingdeeTargets(preview, acctIdKey);
-  for (const record of previous) {
-    if (await resolveSavedKingdeeTarget(record, acctIdKey)) {
-      throw new AppError('KINGDEE_REIMBURSEMENT_STILL_EXISTS',
-        `金蝶仍存在费用报销单 ${record.erpNumber}，请使用“保存/更新费用报销单”处理原单。`, 409);
+export function prepareExpenseReimbursement(input) {
+  const resolvedInput = resolveInput(input);
+  return withExpenseReimbursementLock(input, resolvedInput, async () => {
+    const preview = await buildPreviewWithResolvedEmployee(resolvedInput);
+    const acctIdKey = input.kingdeeAcctIdKey || getKingdeeAcctIdSelection();
+    const previous = listPreparedKingdeeTargets(preview, acctIdKey);
+    for (const record of previous) {
+      if (await resolveSavedKingdeeTarget(record, acctIdKey)) {
+        throw new AppError('KINGDEE_REIMBURSEMENT_STILL_EXISTS',
+          `金蝶仍存在费用报销单 ${record.erpNumber}，请使用“保存/更新费用报销单”处理原单。`, 409);
+      }
     }
-  }
-  return savePreparedRecord(preview, { kingdeeAcctIdKey: acctIdKey, confirmedDeletedRecords: previous });
+    return savePreparedRecord(preview, { kingdeeAcctIdKey: acctIdKey, confirmedDeletedRecords: previous });
+  });
 }
 
 function resolveSavedKingdeeTarget(record, acctIdKey) {
@@ -151,14 +160,24 @@ function resolveSavedKingdeeTarget(record, acctIdKey) {
 }
 
 export function saveExpenseReimbursementToErp(input) {
-  const lockKey = requiredText(input.sourceId, 'sourceId');
+  requiredText(input.sourceId, 'sourceId');
+  const resolvedInput = resolveInput(input);
+  return withExpenseReimbursementLock(input, resolvedInput,
+    () => saveExpenseReimbursementToErpUnlocked(input, resolvedInput));
+}
+
+function withExpenseReimbursementLock(input, resolvedInput, operation) {
+  const account = getEffectiveKingdeeConfig(input.kingdeeAccountKey || REQUIRED_KINGDEE_ACCOUNT_KEY,
+    input.kingdeeAcctIdKey || getKingdeeAcctIdSelection());
+  const lockKey = JSON.stringify([account.baseUrl, account.acctId,
+    resolvedInput.config?.expenseReimbursementOrgNumber || '886', resolvedInput.sourceId]);
   const running = erpSaveInFlight.get(lockKey);
-  if (running) return running;
-  const task = saveExpenseReimbursementToErpUnlocked(input).finally(() => {
-    if (erpSaveInFlight.get(lockKey) === task) {
-      erpSaveInFlight.delete(lockKey);
-    }
-  });
+  const task = (running ? running.catch(() => {}) : Promise.resolve())
+    .then(operation).finally(() => {
+      if (erpSaveInFlight.get(lockKey) === task) {
+        erpSaveInFlight.delete(lockKey);
+      }
+    });
   erpSaveInFlight.set(lockKey, task);
   return task;
 }
@@ -205,13 +224,12 @@ async function loadEmployeeBankDetailsForDocuments(documents) {
   return output;
 }
 
-async function saveExpenseReimbursementToErpUnlocked(input) {
+async function saveExpenseReimbursementToErpUnlocked(input, resolvedInput) {
   const sourceId = requiredText(input.sourceId, 'sourceId');
   const requestedAccountKey = input.kingdeeAccountKey || REQUIRED_KINGDEE_ACCOUNT_KEY;
   if (requestedAccountKey !== REQUIRED_KINGDEE_ACCOUNT_KEY) {
     throw new Error('Kingdee expense reimbursement integration is restricted to int');
   }
-  const resolvedInput = resolveInput(input);
   const preview = await buildPreviewWithResolvedEmployee(resolvedInput);
   const kingdeeAcctIdKey = input.kingdeeAcctIdKey || getKingdeeAcctIdSelection();
   const linkedTargets = listPreparedKingdeeTargets(preview, kingdeeAcctIdKey);
@@ -232,6 +250,7 @@ async function saveExpenseReimbursementToErpUnlocked(input) {
         accountKey: REQUIRED_KINGDEE_ACCOUNT_KEY,
         acctIdKey: kingdeeAcctIdKey,
         receiptInvoices: preview.receiptInvoices,
+        submissionDateField: preview.submissionDateField,
         requiredExistingFid: currentFids[0],
         allowExistingBillOverwrite: Boolean(input.forceRetry)
       });
@@ -310,12 +329,12 @@ async function saveExpenseReimbursementToErpUnlocked(input) {
     );
   }
   try {
-    const replaceOnlineDraft = shouldReplaceOnlineDraft(
+    const replaceOnlineDraft = !pendingVerification && shouldReplaceOnlineDraft(
       forceRetry,
       preview,
       existingRecord
     );
-    const receiptOnly = Boolean(forceRetry && existingRecord?.erpReceiptWarnings?.length
+    const receiptOnly = Boolean(forceRetry && !pendingVerification && existingRecord?.erpReceiptWarnings?.length
       && existingRecord.contentHash === preview.contentHash && !replaceOnlineDraft);
     if (input.requireReceiptOnly && !receiptOnly) {
       throw new AppError('KINGDEE_RECEIPT_ONLY_TARGET_CHANGED', '原单内容或本地关联已变更，已停止仅补录收票。', 409);
@@ -333,6 +352,7 @@ async function saveExpenseReimbursementToErpUnlocked(input) {
       accountKey: REQUIRED_KINGDEE_ACCOUNT_KEY,
       acctIdKey: kingdeeAcctIdKey,
       receiptInvoices: preview.receiptInvoices,
+      submissionDateField: preview.submissionDateField,
       receiptOnly,
       // A previous ERP save can succeed before the local process record is
       // persisted (for example, when the local state file is temporarily
@@ -852,6 +872,9 @@ async function buildPreviewWithResolvedEmployee(input) {
       orgNumber: input.config?.expenseReimbursementOrgNumber || '886'
     });
     if (employeeNumber) {
+      const submissionDateField = await getKingdeeSubmissionDateField({
+        accountKey: input.kingdeeAccountKey, acctIdKey: input.kingdeeAcctIdKey, orgNumber
+      });
       const employeeBankDetails = await getKingdeeEmployeeBankDetails(employeeNumber, {
         accountKey: input.kingdeeAccountKey,
         acctIdKey: input.kingdeeAcctIdKey,
@@ -860,6 +883,7 @@ async function buildPreviewWithResolvedEmployee(input) {
       return buildExpenseReimbursementPreview({
         ...input,
         onlineContactUnit,
+        submissionDateField,
         employeeBankDetails,
         config: {
           ...(input.config || {}),
@@ -872,22 +896,8 @@ async function buildPreviewWithResolvedEmployee(input) {
         }
       });
     }
-    // Remove stale configured values and let the mapper raise the standard
-    // missing-employee error used by the batch business-skip workflow.
-    const employeeMappings = {
-      ...(input.config?.employeeDetailNumberMappings || {})
-    };
-    delete employeeMappings[document.userCode];
-    delete employeeMappings[document.userName];
-    return buildExpenseReimbursementPreview({
-      ...input,
-      onlineContactUnit,
-      config: {
-        ...(input.config || {}),
-        disableRequiredEmployeeNumberMappings: true,
-        employeeDetailNumberMappings: employeeMappings
-      }
-    });
+    throw new AppError('KINGDEE_EMPLOYEE_MAPPING_MISSING',
+      `目标金蝶账套组织 ${orgNumber} 中未找到报销人“${document.userName || document.userCode}”，已在保存前停止；请核对员工建档和组织分配。`, 422);
   }
 
   try {

@@ -2,6 +2,7 @@ import { getEffectiveKingdeeConfig, validateKingdeeConfig } from '../config.js';
 import { AppError, dependencyError } from '../errors.js';
 import { normalizePaymentTimestamp } from '../payment-timestamp.js';
 import { getKingdeeAccountSelection, getKingdeeAcctIdSelection } from '../repository.js';
+import { applySubmissionDateField, resolveSubmissionDateField, sourceDateMismatches } from '../kingdee-submission-date.js';
 
 const EXPENSE_REIMBURSEMENT_FORM_ID = 'ER_ExpReimbursement';
 const EMPLOYEE_FORM_ID = 'BD_Empinfo';
@@ -17,11 +18,39 @@ const departmentNumberCache = new Map();
 const otherContactUnitCache = new Map();
 const receiptCreations = new Map();
 const receiptTypeCache = new Map();
+const submissionDateFieldCache = new Map();
 const EMPLOYEE_CACHE_TTL_MS = 10 * 60 * 1000;
 
 export function clearKingdeeEmployeeNumberCacheForTest() {
   employeeNumberCache.clear();
   employeeBankCache.clear();
+  submissionDateFieldCache.clear();
+}
+
+export async function getKingdeeSubmissionDateField(options = {}) {
+  const accountKey = options.accountKey || getKingdeeAccountSelection();
+  const acctIdKey = options.acctIdKey || getKingdeeAcctIdSelection();
+  const config = getEffectiveKingdeeConfig(accountKey, acctIdKey);
+  validateKingdeeConfig(accountKey, acctIdKey);
+  const cacheKey = JSON.stringify([config.baseUrl, config.acctId, config.username, options.orgNumber || '886']);
+  const cached = submissionDateFieldCache.get(cacheKey);
+  if (cached?.expiresAt > Date.now()) return cached.promise;
+  const promise = (async () => {
+    const authSession = await switchKingdeeOrganization(config, await loginKingdee(config), String(options.orgNumber || '886'));
+    const response = await postKingdeeJsonWrapper(config, BUSINESS_INFO_PATH, {
+      formid: EXPENSE_REIMBURSEMENT_FORM_ID,
+      data: JSON.stringify({ FormId: EXPENSE_REIMBURSEMENT_FORM_ID })
+    }, authSession);
+    if (!response.ok) throw dependencyError('KINGDEE_SUBMISSION_DATE_METADATA_FAILED', '目标金蝶账套提交日期字段查询失败，已停止保存。');
+    return resolveSubmissionDateField(await response.json());
+  })();
+  submissionDateFieldCache.set(cacheKey, { promise, expiresAt: Date.now() + EMPLOYEE_CACHE_TTL_MS });
+  try {
+    return await promise;
+  } catch (error) {
+    if (submissionDateFieldCache.get(cacheKey)?.promise === promise) submissionDateFieldCache.delete(cacheKey);
+    throw error;
+  }
 }
 
 export function clearKingdeeDepartmentNumberCacheForTest() {
@@ -690,7 +719,12 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
     await loginKingdee(config),
     accountOrgNumber
   );
-  let activePayload = payload;
+  const submissionDateField = options.submissionDateField || (
+    payload?.Model?.F_ora_Date_83g || payload?.Model?.FEntity?.some((entry) => Object.hasOwn(entry, 'F_ora_Date_83g'))
+      ? await getKingdeeSubmissionDateField({ accountKey, acctIdKey, orgNumber: accountOrgNumber }) : null
+  );
+  let activePayload = submissionDateField ? applySubmissionDateField(payload, submissionDateField) : payload;
+  payload = activePayload;
   let existingBillBeforeOverwrite = null;
   let existingView;
   const { receipts, receiptWarnings } = await planKingdeeReceipts(
@@ -717,7 +751,7 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
         throw dependencyError('KINGDEE_EXISTING_BILL_CHANGED', `金蝶原单 ${requestedBillNumber} 的单号已发生变化，请重新核对。`);
       }
       if (locked) await verifyLockedReceiptLinks(config, authSession, existingView, receipts);
-      if (matchesExistingExpenseReimbursement(activePayload, existingView)
+      if (matchesExistingExpenseReimbursement(activePayload, existingView, submissionDateField)
         && receipts.every((receipt) => receipt.id && linkedReceiptIds(existingView).has(receipt.id))) {
         return recoveredExpenseReimbursement(existingView, existingFid, requestedBillNumber, receiptWarnings);
       }
@@ -782,7 +816,7 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
       }
       await verifyLockedReceiptLinks(config, authSession, existingView, receipts);
       if (options.receiptOnly) validateExpensePaymentBankFields(activePayload, existingView);
-      if (options.receiptOnly || matchesExistingExpenseReimbursement(activePayload, existingView)) {
+      if (options.receiptOnly || matchesExistingExpenseReimbursement(activePayload, existingView, submissionDateField)) {
         return recoveredExpenseReimbursement(existingView, targetFid, requestedBillNumber, receiptWarnings);
       }
       throw dependencyError(
@@ -829,7 +863,7 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
     const existingFid = Number(activePayload?.Model?.FID);
     if (positiveId(existingFid)) {
       const existingView = await viewSavedExpenseReimbursement(config, authSession, existingFid);
-      if (matchesExistingExpenseReimbursement(activePayload, existingView)
+      if (matchesExistingExpenseReimbursement(activePayload, existingView, submissionDateField)
         && receipts.every((receipt) => linkedReceiptIds(existingView).has(receipt.id))) {
         const existingModel = existingView.Result.Result;
         return {
@@ -897,31 +931,16 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
     || identifiers.erpNumber !== activePayload.Model.FBillNo)) {
     throw dependencyError('KINGDEE_RECEIPT_UPDATE_TARGET_MISMATCH', '收票补录返回的单号或内码与金蝶原单不一致。');
   }
-  const viewBody = await viewSavedExpenseReimbursement(config, authSession, identifiers.erpFid);
+  let viewBody;
+  let verificationWarning = '';
   try {
+    viewBody = await viewSavedExpenseReimbursement(config, authSession, identifiers.erpFid);
     validateExpensePaymentBankFields(activePayload, viewBody);
-    const savedModel = viewBody?.Result?.Result || {};
-    const dateMismatches = [
-      ['FDate', activePayload.Model.FDate, savedModel.Date ?? savedModel.FDate]
-    ].filter(([, expected, actual]) => expected && !sameText(actual, expected, true))
-      .map(([field, expected, actual]) => ({ field, expected, actual: actual || '' }));
-    const actualDateEntries = savedModel.ER_ExpenseReimbEntry || savedModel.FEntity || [];
-    const expectedDateEntries = activePayload.Model.FEntity || [];
-    for (let index = 0; index < expectedDateEntries.length; index += 1) {
-      const expectedDate = expectedDateEntries[index].F_ora_Date_83g;
-      const actualDate = actualDateEntries[index]?.F_ora_Date_83g;
-      if (expectedDate && !sameText(actualDate, expectedDate, true)) {
-        dateMismatches.push({
-          field: `FEntity[${index}].F_ora_Date_83g`,
-          expected: expectedDate,
-          actual: actualDate || ''
-        });
-      }
-    }
+    const dateMismatches = sourceDateMismatches(activePayload, viewBody, submissionDateField);
     if (dateMismatches.length) {
       throw dependencyError(
         'KINGDEE_SOURCE_DATES_MISMATCH',
-        '金蝶已保存报销单，但申请日期或提交日期回读值与来源不一致。',
+        `金蝶已保存报销单，日期待核对：${dateMismatches.map((item) => `${item.label}（${item.field}）发送 ${item.expected}，回读 ${item.actual || '空'}`).join('；')}。请更新原单，不要重复新建。`,
         { mismatches: dateMismatches }
       );
     }
@@ -952,7 +971,19 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
         {}
       );
     }
+    try {
+      validateSavedExpenseReimbursementTarget(activePayload, viewBody);
+    } catch (error) {
+      if (error?.code !== 'KINGDEE_SAVE_LINE_MISMATCH') throw error;
+      verificationWarning = error.message;
+    }
   } catch (error) {
+    if (!viewBody) {
+      error = dependencyError('KINGDEE_SAVE_VERIFICATION_UNAVAILABLE',
+        `金蝶单据 ${identifiers.erpNumber} 已保存，但回读暂时失败，请核对原单后重试。`,
+        { causeCode: error.code || 'KINGDEE_VIEW_FAILED' });
+    }
+    error.detail ||= {};
     error.detail.savedResult = {
       ...identifiers,
       mode: 'real',
@@ -963,16 +994,6 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
       rawResponse: { save: body, view: viewBody }
     };
     throw error;
-  }
-  let verificationWarning = '';
-  try {
-    validateSavedExpenseReimbursementTarget(activePayload, viewBody);
-  } catch (error) {
-    // Kingdee has already returned a successful save with a persistent FID and
-    // bill number. A detail-only verification difference must not discard that
-    // successful result or cause the caller to create a duplicate document.
-    if (error?.code !== 'KINGDEE_SAVE_LINE_MISMATCH') throw error;
-    verificationWarning = error.message;
   }
   return {
     simulated: false,
@@ -1534,7 +1555,8 @@ function networkControlConflictError(payload, status) {
   );
 }
 
-function matchesExistingExpenseReimbursement(payload, viewBody) {
+function matchesExistingExpenseReimbursement(payload, viewBody, submissionDateField) {
+  if (sourceDateMismatches(payload, viewBody, submissionDateField).length) return false;
   const expectedModel = payload?.Model || {};
   const actualModel = viewBody?.Result?.Result || {};
   if (paymentBankMismatches(expectedModel, actualModel).length > 0) return false;

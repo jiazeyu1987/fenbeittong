@@ -77,6 +77,26 @@ test('batch operation continues after one item fails', async () => {
   assert.equal(progress[1].error.code, 'KINGDEE_EMPLOYEE_MAPPING_MISSING');
 });
 
+test('saved but unverified outcomes are counted separately from unsaved failures', async () => {
+  const progress = [];
+  const result = await runBatchOperation(['confirmed', 'pending', 'failed'], async (item) => {
+    if (item === 'pending') {
+      const error = new Error('提交日期回读为空');
+      error.code = 'KINGDEE_SOURCE_DATES_MISMATCH';
+      error.detail = { savedResult: { erpFid: '123', erpNumber: 'TEST-123' } };
+      throw error;
+    }
+    if (item === 'failed') throw new Error('员工不存在');
+    return item;
+  }, (update) => progress.push(update));
+  assert.deepEqual(result.successes, ['confirmed']);
+  assert.equal(result.pendingVerifications[0].item, 'pending');
+  assert.equal(result.pendingVerifications[0].error.detail.savedResult.erpFid, '123');
+  assert.equal(result.failures[0].item, 'failed');
+  assert.equal(progress.at(-1).pendingVerificationCount, 1);
+  assert.equal(progress.at(-1).failureCount, 1);
+});
+
 test('batch operation uses bounded concurrency and preserves result order', async () => {
   let active = 0;
   let peakActive = 0;

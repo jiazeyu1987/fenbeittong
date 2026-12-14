@@ -742,6 +742,21 @@ test('maps the Fenbeitong personal flight subcategory to the Kingdee transport e
   assert.equal(preview.payload.Model.FEntity[0].FExpID.FNumber, 'CI008');
 });
 
+test('maps the meeting train category CI01502 to the Kingdee CI015 expense item', () => {
+  const config = buildMockTemplate();
+  const source = JSON.parse(readFileSync('mock-data/fenbeitong-online-bill-valid.json', 'utf8'));
+  source.data.order.expense_category_code = 'CI01502';
+  source.data.order.expense_category_name = '交通费-会议（火车）';
+
+  const preview = buildExpenseReimbursementPreview({
+    fixedJson: JSON.stringify(source),
+    documentDate: '2026-07-15',
+    config
+  });
+
+  assert.equal(preview.payload.Model.FEntity[0].FExpID.FNumber, 'CI015');
+});
+
 test('maps a detailed sales hierarchy to the configured top-level sales department', () => {
   const config = buildMockTemplate();
   const source = JSON.parse(config.mockFixedJson);

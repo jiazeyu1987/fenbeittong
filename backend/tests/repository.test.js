@@ -150,7 +150,7 @@ test('the release fills Puhui mappings in an older configuration without overwri
     '3206075902462': 'BM000003',
     '3320131902999': 'BM000007'
   };
-  const expenseItems = { 10046: 'CI008', 10047: 'CI016', 10048: 'FYXM14_SYS', CI01501: 'CI015', CI01503: 'CI015', CI01504: 'CI015' };
+  const expenseItems = { 10046: 'CI008', 10047: 'CI016', 10048: 'FYXM14_SYS', CI01501: 'CI015', CI01502: 'CI015', CI01503: 'CI015', CI01504: 'CI015' };
   const template = buildConfigTemplate('puhui');
   const old = {
     expenseReimbursementOrgNumber: '886',
@@ -739,7 +739,9 @@ test('failed forced regeneration restores the previous ERP voucher', () => {
   assert.equal(restored.lastErpRetryErrorCode, 'KINGDEE_SAVE_FAILED');
 });
 
-for (const code of ['KINGDEE_PAYMENT_BANK_FIELDS_MISMATCH', 'KINGDEE_BUSINESS_LINE_MISMATCH']) {
+for (const code of ['KINGDEE_PAYMENT_BANK_FIELDS_MISMATCH', 'KINGDEE_BUSINESS_LINE_MISMATCH',
+  'KINGDEE_SOURCE_DATES_MISMATCH', 'KINGDEE_SAVE_VERIFICATION_UNAVAILABLE', 'KINGDEE_SAVE_TARGET_MISMATCH',
+  'KINGDEE_SAVE_SOURCE_TYPE_MISMATCH', 'KINGDEE_SAVE_PAYMENT_CHECKBOX_MISMATCH']) {
 test(`${code} retains the saved ID without marking success and retry completes the same bill`, () => {
   resetRepository();
   const config = buildMockTemplate();
@@ -753,6 +755,7 @@ test(`${code} retains the saved ID without marking success and retry completes t
   assert.equal(pending.erpFid, '77');
   assert.equal(isRealPushedRecord(pending), false);
   assert.equal(pending.lastErpRetryErrorCode, error.code);
+  assert.equal(pending.erpVerificationPending, true);
   savePreparedRecord(preview, { forceRetry: true });
   assert.equal(findPreparedRecord(preview.sourceId).erpFid, '77');
   assert.throws(() => markPushedToErp(preview.sourceId, { ...result, erpFid: '78' }), /original Kingdee bill/);
@@ -760,6 +763,7 @@ test(`${code} retains the saved ID without marking success and retry completes t
   assert.equal(isRealPushedRecord(saved), true);
   assert.equal(saved.erpFid, '77');
   assert.equal(saved.lastErpRetryErrorCode, '');
+  assert.equal(saved.erpVerificationPending, false);
 });
 }
 

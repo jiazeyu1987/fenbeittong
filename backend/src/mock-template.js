@@ -10,6 +10,7 @@ const PUHUI_EXPENSE_ITEM_MAPPINGS = Object.freeze({
   10047: 'CI016',
   10048: 'FYXM14_SYS',
   CI01501: 'CI015',
+  CI01502: 'CI015',
   CI01503: 'CI015',
   CI01504: 'CI015'
 });
@@ -61,6 +62,7 @@ export function buildConfigTemplate(tenantKey = 'puhui') {
       CI012: 'CI012',
       CI013: 'CI013',
       CI014: 'CI014',
+      CI01502: 'CI015',
       CI016: 'CI016',
       CI017: 'CI017',
       CI019: 'CI019',

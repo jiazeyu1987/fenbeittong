@@ -81,6 +81,7 @@ const state = {
   preparedSourceIds: new Set(),
   pushedSourceIds: new Set(),
   unverifiedErpSourceIds: new Set(),
+  pendingVerificationSourceIds: new Set(),
   pushedExpenseReimbursementKeys: new Set(),
   batchSaveRunning: false,
   batchSavePaused: false,
@@ -224,6 +225,7 @@ kingdeeAcctIdSelect.addEventListener('change', run(async () => {
   state.pushedSourceIds.clear();
   state.pushedExpenseReimbursementKeys.clear();
   state.unverifiedErpSourceIds.clear();
+  state.pendingVerificationSourceIds.clear();
   markIntegrationSelectionDirty();
   renderKingdeeAcctIdState();
   await refreshRecords();
@@ -741,6 +743,10 @@ async function pushSelectedToErp() {
     }
   );
   const pushed = batch.successes;
+  if (showPendingVerificationBatch(batch, records.length)) {
+    await refreshAll();
+    return;
+  }
   const skipped = batch.failures
     .filter(({ error }) => isSkippableKingdeeBusinessRule(error))
     .map(({ item: record, error }) => ({
@@ -835,6 +841,10 @@ async function resaveSelectedToErp() {
       waitUntilResumed: waitUntilBatchSaveResumed
     }
   );
+  if (showPendingVerificationBatch(batch, records.length)) {
+    await refreshAll();
+    return;
+  }
   const skippedFailures = batch.failures
     .filter(({ error }) => isSkippableKingdeeBusinessRule(error));
   const actualFailures = batch.failures
@@ -929,6 +939,10 @@ async function retryFailedErpSaves() {
       waitUntilResumed: waitUntilBatchSaveResumed
     }
   );
+  if (showPendingVerificationBatch(batch, records.length)) {
+    await refreshAll();
+    return;
+  }
   const skippedFailures = batch.failures
     .filter(({ error }) => isSkippableKingdeeBusinessRule(error));
   const actualFailures = batch.failures
@@ -1054,6 +1068,9 @@ async function refreshRecords() {
   state.pushedSourceIds = new Set(savedRecords.flatMap(processSourceIds));
   state.unverifiedErpSourceIds = new Set(selectedAcctIdRecords
     .filter((record) => record.erpSaveStatus === 'unverified').flatMap(processSourceIds));
+  state.pendingVerificationSourceIds = new Set(selectedAcctIdRecords
+    .filter((record) => record.erpVerificationPending && record.erpSaveStatus !== 'missing')
+    .flatMap(processSourceIds));
   state.pushedExpenseReimbursementKeys = new Set(savedRecords
     .map((record) => String(record.sourceId || '').trim())
     .filter(Boolean));
@@ -1534,8 +1551,10 @@ function filterLedgerRecords(records) {
   const toolbarStatusFilter = saveStatusToolbarFilterSelect.value;
   return expandLedgerRecords(records).filter((record) => {
     const summary = buildSourceSummary(record);
-    const savedToErp = state.pushedSourceIds.has(record.sourceId);
-    const unverified = !savedToErp && state.unverifiedErpSourceIds.has(record.sourceId);
+    const savedToErp = state.pushedSourceIds.has(record.sourceId)
+      || state.pendingVerificationSourceIds.has(record.sourceId);
+    const unverified = state.pendingVerificationSourceIds.has(record.sourceId)
+      || (!savedToErp && state.unverifiedErpSourceIds.has(record.sourceId));
     if ((toolbarStatusFilter || statusFilter) === 'saved' && !savedToErp) return false;
     if ((toolbarStatusFilter || statusFilter) === 'unsaved' && (savedToErp || unverified)) return false;
     if ((toolbarStatusFilter || statusFilter) === 'unverified' && !unverified) return false;
@@ -2417,6 +2436,7 @@ function sourceFinalReviewDate(record, data) {
 function queueStatus(record) {
   if (isLegacyUnverified(record)) return '来源待核验';
   const sourceId = record.sourceId;
+  if (state.pendingVerificationSourceIds.has(sourceId)) return '已保存ERP·待核对';
   if (state.pushedSourceIds.has(sourceId)) return '已保存ERP';
   if (state.unverifiedErpSourceIds.has(sourceId)) return '待核对ERP';
   if (state.preparedSourceIds.has(sourceId)) return '已生成';
@@ -2657,6 +2677,27 @@ function setFailedErpSaveRecords(failures) {
     : '重试失败单据';
 }
 
+function showPendingVerificationBatch(batch, total) {
+  const pending = batch.pendingVerifications || [];
+  if (!pending.length) return false;
+  const skipped = batch.failures.filter(({ error }) => isSkippableKingdeeBusinessRule(error));
+  const failed = batch.failures.filter(({ error }) => !isSkippableKingdeeBusinessRule(error));
+  setFailedErpSaveRecords([...pending, ...failed]);
+  const records = pending.map(({ item, error }) => ({
+    sourceId: item.sourceId,
+    sourceCode: displaySourceCode(item),
+    erpFid: error.detail.savedResult.erpFid,
+    erpNumber: error.detail.savedResult.erpNumber,
+    mismatches: error.detail.mismatches || [],
+    message: error.message
+  }));
+  show({ successCount: batch.successes.length, pendingVerificationCount: pending.length,
+    failedCount: failed.length, skippedCount: skipped.length, pendingVerifications: records },
+  `批量处理结束：已保存并核对 ${batch.successes.length} 张，已保存ERP·待核对 ${pending.length} 张，未保存 ${failed.length} 张，业务跳过 ${skipped.length} 张。待核对单据将更新金蝶原单，不会重复新建。\n待核对明细：\n${formatBatchFailureDetails(pending)}${failed.length ? `\n未保存明细：\n${formatBatchFailureDetails(failed)}` : ''}`);
+  finishBatchProgress(total, batch.successes.length, failed.length, true, skipped.length, pending.length);
+  return true;
+}
+
 function updateBatchProgress(progress, action) {
   if (!operationFeedback || !batchProgress) return;
   const total = Math.max(0, Number(progress.total) || 0);
@@ -2673,18 +2714,18 @@ function updateBatchProgress(progress, action) {
   batchProgress.hidden = false;
   batchProgress.setAttribute('aria-valuenow', String(percent));
   const stateText = state.batchSavePaused ? '已暂停' : action;
-  batchProgressText.textContent = `${stateText}：${completed}/${total}；已保存 ${progress.successCount || 0}；未保存 ${progress.failureCount || 0}`;
+  batchProgressText.textContent = `${stateText}：${completed}/${total}；已保存 ${progress.successCount || 0}；已保存待核对 ${progress.pendingVerificationCount || 0}；未保存 ${progress.failureCount || 0}`;
   batchProgressPercent.textContent = `${percent}%`;
   batchProgressFill.style.width = `${percent}%`;
 }
 
-function finishBatchProgress(total, successCount, failureCount, isError, skippedCount = 0) {
+function finishBatchProgress(total, successCount, failureCount, isError, skippedCount = 0, pendingVerificationCount = 0) {
   if (!operationFeedback || !batchProgress) return;
   operationFeedback.hidden = false;
   operationFeedback.classList.toggle('error', Boolean(isError));
   batchProgress.hidden = false;
   batchProgress.setAttribute('aria-valuenow', '100');
-  batchProgressText.textContent = `处理完成：${total}/${total}；已保存 ${successCount}；已跳过 ${skippedCount}；未保存 ${failureCount}`;
+  batchProgressText.textContent = `处理完成：${total}/${total}；已保存 ${successCount}；已保存待核对 ${pendingVerificationCount}；已跳过 ${skippedCount}；未保存 ${failureCount}`;
   batchProgressPercent.textContent = '100%';
   batchProgressFill.style.width = '100%';
   state.batchSaveRunning = false;

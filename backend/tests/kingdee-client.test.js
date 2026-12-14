@@ -32,6 +32,12 @@ test('local and production saves use their environment business-line fields and 
     if (path.includes('SwitchOrg')) return jsonResponse({ Result: { ResponseStatus: { IsSuccess: true } } });
     const wrapper = JSON.parse(options.body);
     const data = JSON.parse(wrapper.data);
+    if (path.includes('QueryBusinessInfo')) return jsonResponse({ Result: {
+      ResponseStatus: { IsSuccess: true }, NeedReturnData: { Entrys: [{ Key: 'FEntity', Fields: [{
+        Key: 'F_ora_Date_83g', PropertyName: 'F_ora_Date_83g', FieldType: 61,
+        Name: [{ Key: 2052, Value: '提交日期' }]
+      }] }] }
+    } });
     if (path.includes('ExecuteBillQuery')) {
       if (data.FormId === 'FIN_OTHERS') return jsonResponse([[10, 'CONTACT-01', '北京分贝通科技有限公司', '886']]);
       if (data.FormId === 'BD_Empinfo') return jsonResponse([[11, 'EMP-01', source.data.order.employee_name, '886']]);
@@ -755,7 +761,12 @@ test('verification rejects a different employee target', async () => {
       FRequestDeptID: { FNumber: 'BM000006' },
       FBillTypeID: { FNumber: 'FYBXD001_SYS' },
       FExpAmountSum: 100
-    } }), /expense reimbursement save target mismatch/);
+    } }), (error) => {
+      assert.match(error.message, /expense reimbursement save target mismatch/);
+      assert.equal(error.detail.savedResult?.erpFid, '1');
+      assert.equal(error.detail.savedResult?.erpNumber, 'FY1');
+      return true;
+    });
   } finally {
     globalThis.fetch = previousFetch;
     restore();

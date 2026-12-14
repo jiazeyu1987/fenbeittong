@@ -13,6 +13,7 @@ export async function runBatchOperation(
   let completed = 0;
   let successCount = 0;
   let failureCount = 0;
+  let pendingVerificationCount = 0;
 
   async function worker() {
     while (true) {
@@ -28,9 +29,12 @@ export async function runBatchOperation(
         outcomes[index] = { success: true, value: await operation(item) };
         successCount += 1;
       } catch (error) {
-        outcomes[index] = { success: false, item, error };
+        const pendingVerification = Boolean(error?.detail?.savedResult?.erpFid
+          && error?.detail?.savedResult?.erpNumber);
+        outcomes[index] = { success: false, pendingVerification, item, error };
         progressError = error;
-        failureCount += 1;
+        if (pendingVerification) pendingVerificationCount += 1;
+        else failureCount += 1;
       }
       completed += 1;
       onProgress({
@@ -38,6 +42,7 @@ export async function runBatchOperation(
         total: items.length,
         successCount,
         failureCount,
+        pendingVerificationCount,
         item,
         error: progressError
       });
@@ -48,7 +53,9 @@ export async function runBatchOperation(
   return {
     successes: outcomes.filter((outcome) => outcome?.success)
       .map((outcome) => outcome.value),
-    failures: outcomes.filter((outcome) => outcome && !outcome.success)
+    failures: outcomes.filter((outcome) => outcome && !outcome.success && !outcome.pendingVerification)
+      .map(({ item, error }) => ({ item, error })),
+    pendingVerifications: outcomes.filter((outcome) => outcome?.pendingVerification)
       .map(({ item, error }) => ({ item, error }))
   };
 }
@@ -101,6 +108,11 @@ function localizedFailureCode(code) {
     KINGDEE_SAVE_FAILED: '金蝶保存失败',
     KINGDEE_EMPLOYEE_MAPPING_MISSING: '金蝶员工资料未建档',
     KINGDEE_APPLICATION_DATE_BEFORE_ENABLE_DATE: '申请日期早于费用管理启用日期',
+    KINGDEE_SOURCE_DATES_MISMATCH: 'ERP已保存，日期待核对',
+    KINGDEE_SAVE_VERIFICATION_UNAVAILABLE: 'ERP已保存，回读待核对',
+    KINGDEE_BUSINESS_LINE_MISMATCH: 'ERP已保存，业务线待核对',
+    KINGDEE_SUBMISSION_DATE_FIELD_INVALID: '提交日期字段配置异常',
+    KINGDEE_SUBMISSION_DATE_METADATA_FAILED: '提交日期字段查询失败',
     EPERM: '本地状态文件被占用',
     EBUSY: '本地状态文件被占用',
     EACCES: '本地状态文件访问受限',

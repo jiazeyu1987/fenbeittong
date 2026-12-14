@@ -243,6 +243,14 @@ function stubKingdeeFetch() {
         }
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
+    if (text.includes('DynamicFormService.QueryBusinessInfo')) {
+      return new Response(JSON.stringify({ Result: { ResponseStatus: { IsSuccess: true },
+        NeedReturnData: { Entrys: [{ Key: 'FEntity', Fields: [{
+          Key: 'F_ora_Date_83g', PropertyName: 'F_ora_Date_83g', FieldType: 61,
+          Name: [{ Key: 2052, Value: '提交日期' }]
+        }] }] }
+      } }), { headers: { 'Content-Type': 'application/json' } });
+    }
     if (text.endsWith('/Kingdee.BOS.WebApi.ServicesStub.DynamicFormService.ExecuteBillQuery.common.kdsvc')) {
       const body = JSON.parse(String(options.body));
       const query = JSON.parse(body.data);

@@ -231,6 +231,7 @@ export function savePreparedRecord(preview, options = {}) {
       ? [...(previous.previousErpPushes || []), previousErpPushesEntry(previous)]
       : previous.previousErpPushes,
     expenseReimbursementPayload: JSON.stringify(preview.payload),
+    submissionDateField: preview.submissionDateField || null,
     createTime: previous.createTime || now(),
     updateTime: now()
   };
@@ -869,6 +870,8 @@ export function markPushedToErp(sourceId, erpResult, options = {}) {
           ? JSON.stringify(erpResult.rawResponse)
           : record.erpRawResponse,
         lastErpRetryErrorCode: '',
+        erpVerificationPending: false,
+        erpVerificationMismatches: [],
         lastErpRetryErrorMessage: '',
         lastErpRetryErrorAt: '',
         updateTime: now()
@@ -886,6 +889,8 @@ export function markPushedToErp(sourceId, erpResult, options = {}) {
     ...record,
     processStatus: 30,
     processStage: 'ERP_EXPENSE_REIMBURSEMENT_SAVED',
+    erpVerificationPending: false,
+    erpVerificationMismatches: [],
     kingdeeAcctIdKey: options.kingdeeAcctIdKey
       || state.integrationSelection.kingdeeAcctIdKey,
     erpFid: erpResult.erpFid,
@@ -923,7 +928,11 @@ export function isKingdeeSaveVerificationFailure(code) {
   return code === 'KINGDEE_PAYMENT_BANK_FIELDS_MISMATCH'
     || code === 'KINGDEE_RECEIPT_LINK_MISMATCH'
     || code === 'KINGDEE_BUSINESS_LINE_MISMATCH'
-    || code === 'KINGDEE_SOURCE_DATES_MISMATCH';
+    || code === 'KINGDEE_SOURCE_DATES_MISMATCH'
+    || code === 'KINGDEE_SAVE_TARGET_MISMATCH'
+    || code === 'KINGDEE_SAVE_SOURCE_TYPE_MISMATCH'
+    || code === 'KINGDEE_SAVE_PAYMENT_CHECKBOX_MISMATCH'
+    || code === 'KINGDEE_SAVE_VERIFICATION_UNAVAILABLE';
 }
 
 export function preserveKingdeeSaveVerificationFailure(sourceId, error) {
@@ -945,15 +954,21 @@ export function preserveKingdeeSaveVerificationFailure(sourceId, error) {
     erpDocumentStatus: result.documentStatus,
     erpRawResponse: JSON.stringify(result.rawResponse),
     lastErpRetryErrorCode: error.code,
+    erpVerificationPending: true,
+    erpVerificationMismatches: error.detail?.mismatches || [],
     lastErpRetryErrorMessage: error.message,
     lastErpRetryErrorAt: now(),
     updateTime: now()
   };
-  const action = error.code === 'KINGDEE_RECEIPT_LINK_MISMATCH' ? 'ERP_RECEIPT_LINK_VERIFY'
-    : error.code === 'KINGDEE_SOURCE_DATES_MISMATCH' ? 'ERP_SOURCE_DATES_VERIFY'
-      : error.code === 'KINGDEE_BUSINESS_LINE_MISMATCH' ? 'ERP_BUSINESS_LINE_VERIFY' : 'ERP_PAYMENT_BANK_VERIFY';
+  const action = {
+    KINGDEE_RECEIPT_LINK_MISMATCH: 'ERP_RECEIPT_LINK_VERIFY',
+    KINGDEE_SOURCE_DATES_MISMATCH: 'ERP_SOURCE_DATES_VERIFY',
+    KINGDEE_BUSINESS_LINE_MISMATCH: 'ERP_BUSINESS_LINE_VERIFY',
+    KINGDEE_PAYMENT_BANK_FIELDS_MISMATCH: 'ERP_PAYMENT_BANK_VERIFY'
+  }[error.code] || 'ERP_SAVE_VERIFY';
   appendOperation(state, action, 'FAILED', {
-    sourceId, erpFid: result.erpFid, erpNumber: result.erpNumber, code: error.code
+    sourceId, erpFid: result.erpFid, erpNumber: result.erpNumber, code: error.code,
+    mismatches: error.detail?.mismatches || []
   });
   persistState(state);
   return structuredClone(state.voucherRecords[sourceId]);

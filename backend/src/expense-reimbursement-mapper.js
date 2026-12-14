@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { parseFenbeitongDetail } from './fenbeitong-detail.js';
 import { getKingdeeBusinessLineField } from './config.js';
+import { applySubmissionDateField } from './kingdee-submission-date.js';
 
 const KINGDEE_EXPENSE_ITEM_NUMBERS = Object.freeze({
   TRAVEL: 'CI011',
@@ -137,7 +138,7 @@ export function buildExpenseReimbursementPreview(input) {
     throw new Error(`expense reimbursement total ${totalAmount.toFixed(2)} does not match source ${document.totalAmount.toFixed(2)}`);
   }
 
-  const payload = {
+  let payload = {
     NeedUpDateFields: [],
     NeedReturnFields: [],
     IsDeleteEntry: 'true',
@@ -241,6 +242,7 @@ export function buildExpenseReimbursementPreview(input) {
       FEntity: entries
     }
   };
+  if (input.submissionDateField) payload = applySubmissionDateField(payload, input.submissionDateField);
   const receiptInvoices = document.expenses.flatMap((expense) => expense.invoices || [])
     .filter((invoice) => invoice.number || invoice.code || invoice.typeName
       || invoice.issuedDate || invoice.sellerName || invoice.buyerName)
@@ -294,6 +296,7 @@ export function buildExpenseReimbursementPreview(input) {
 
   return {
     sourceId: document.reimbursementId,
+    submissionDateField: input.submissionDateField || null,
     sourceIds: Array.isArray(input.sourceIds) && input.sourceIds.length > 0
       ? [...new Set(input.sourceIds.map((value) => String(value).trim()).filter(Boolean))]
       : [document.reimbursementId],

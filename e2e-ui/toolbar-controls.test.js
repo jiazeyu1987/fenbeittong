@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { handleApi } from '../backend/src/routes.js';
-import { resetRepository } from '../backend/src/repository.js';
+import { resetRepository, saveSyncedDocument } from '../backend/src/repository.js';
+import { clearKingdeeEmployeeNumberCacheForTest } from '../backend/src/adapters/kingdee-client.js';
 
 function startTestServer() {
   const root = new URL('../frontend/src/', import.meta.url);
@@ -297,6 +298,182 @@ test('finance toolbar controls each produce observable E2E effects', async () =>
   }
 });
 
+test('workbench shows saved dates pending verification and retries the same ERP FID', async () => {
+  const restoreEnv = forceMockExternalEnv();
+  const diagnostic = { dropSubmissionDate: true, saveIds: [] };
+  const restoreFetch = stubKingdeeFetch(new Set(), diagnostic);
+  clearKingdeeEmployeeNumberCacheForTest();
+  resetRepository();
+  const { server, baseUrl } = await startTestServer();
+  let browser;
+  try {
+    browser = await launchTestBrowser();
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    await page.goto(baseUrl);
+    await page.click('#syncFenbeitongButton');
+    await expectTotal(page, 'Total 201');
+    await page.selectOption('#sourceTypeFilterSelect', 'OFFLINE_REIMBURSEMENT');
+    await page.locator('input.row-checkbox').first().check();
+    await page.click('#saveErpButton');
+    await page.waitForFunction(() => document.querySelector('#resultSummary')?.textContent.includes('已保存ERP·待核对 1 张'));
+    assert.match(await page.locator('#resultSummary').innerText(), /未保存 0 张/);
+    await page.waitForFunction(() => document.querySelector('#sourceQueueBody')?.textContent.includes('已保存ERP·待核对'));
+    const pending = (await fetchJson(`${baseUrl}/api/fenbeitong-expense-reimbursement/process`)).data[0];
+    assert.equal(pending.erpVerificationPending, true);
+    assert.equal(pending.lastErpRetryErrorCode, 'KINGDEE_SOURCE_DATES_MISMATCH');
+    assert.ok(pending.erpVerificationMismatches.length > 0);
+    diagnostic.dropSubmissionDate = false;
+    await page.click('#retryFailedSaveButton');
+    await page.waitForFunction(() => document.querySelector('#resultSummary')?.textContent.includes('已全部重试保存成功'));
+    const confirmed = (await fetchJson(`${baseUrl}/api/fenbeitong-expense-reimbursement/process`)).data[0];
+    assert.equal(confirmed.erpFid, pending.erpFid);
+    assert.equal(confirmed.erpVerificationPending, false);
+    assert.deepEqual(diagnostic.saveIds, [pending.erpFid, pending.erpFid]);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+    restoreFetch();
+    restoreEnv();
+    clearKingdeeEmployeeNumberCacheForTest();
+  }
+});
+
+test('rebuilt same-number bill retains its new FID when date verification fails', async () => {
+  const restoreEnv = forceMockExternalEnv();
+  const diagnostic = { saveIds: [] };
+  const restoreFetch = stubKingdeeFetch(new Set(), diagnostic);
+  clearKingdeeEmployeeNumberCacheForTest();
+  resetRepository();
+  const { server, baseUrl } = await startTestServer();
+  try {
+    const config = (await fetchJson(`${baseUrl}/api/fenbeitong-expense-reimbursement/config/mock-template`)).data;
+    const record = saveSyncedDocument(JSON.parse(config.mockFixedJson), '', { sourceMode: 'mock', tenantKey: 'puhui' });
+    const save = () => fetchJson(`${baseUrl}/api/fenbeitong-expense-reimbursement/save-erp`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceId: record.sourceId, config, forceRetry: true })
+    });
+    const first = await save();
+    assert.equal(first.success, true, JSON.stringify(first));
+    diagnostic.rebuilt = { oldFid: first.data.erpFid, fid: '200099', number: first.data.erpNumber };
+    diagnostic.dropSubmissionDate = true;
+    const failed = await save();
+    assert.equal(failed.error.code, 'KINGDEE_SOURCE_DATES_MISMATCH', JSON.stringify(failed));
+    const pending = (await fetchJson(`${baseUrl}/api/fenbeitong-expense-reimbursement/process`)).data[0];
+    assert.equal(pending.erpFid, '200099');
+    assert.equal(pending.erpNumber, first.data.erpNumber);
+    assert.equal(pending.erpVerificationPending, true);
+    diagnostic.dropSubmissionDate = false;
+    const retried = await save();
+    assert.equal(retried.success, true, JSON.stringify(retried));
+    assert.equal(retried.data.erpFid, '200099');
+    assert.equal(retried.data.erpVerificationPending, false);
+    assert.deepEqual(diagnostic.saveIds, [first.data.erpFid, '200099', '200099']);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    restoreFetch();
+    restoreEnv();
+    clearKingdeeEmployeeNumberCacheForTest();
+  }
+});
+
+test('two source orders grouped into one ERP bill share the save lock', async () => {
+  const restoreEnv = forceMockExternalEnv();
+  const diagnostic = { saveIds: [] };
+  const restoreFetch = stubKingdeeFetch(new Set(), diagnostic);
+  clearKingdeeEmployeeNumberCacheForTest();
+  resetRepository();
+  const { server, baseUrl } = await startTestServer();
+  try {
+    const records = [1, 2].map((index) => {
+      const source = JSON.parse(readFileSync('mock-data/fenbeitong-online-bill-valid.json', 'utf8'));
+      source.data.order.order_id = `GROUP-ORDER-${index}`;
+      source.data.order.source_order_id = `GROUP-ORDER-${index}`;
+      return saveSyncedDocument(source, '', { sourceMode: 'mock', tenantKey: 'puhui' });
+    });
+    const config = (await fetchJson(`${baseUrl}/api/fenbeitong-expense-reimbursement/config/mock-template`)).data;
+    const results = await Promise.all(records.map((record) => fetchJson(
+      `${baseUrl}/api/fenbeitong-expense-reimbursement/save-erp`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceId: record.sourceId, config })
+      }
+    )));
+    assert.ok(results.every((result) => result.success), JSON.stringify(results));
+    assert.equal(results[0].data.erpFid, results[1].data.erpFid);
+    assert.equal(diagnostic.saveIds.length, 1);
+    assert.deepEqual(results[0].data.sourceIds.sort(), records.map((record) => record.sourceId).sort());
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    restoreFetch();
+    restoreEnv();
+    clearKingdeeEmployeeNumberCacheForTest();
+  }
+});
+
+test('missing employees are rejected before any ERP save, including legacy non-X codes', async () => {
+  const restoreEnv = forceMockExternalEnv();
+  const diagnostic = { missingEmployees: true, saveIds: [] };
+  const restoreFetch = stubKingdeeFetch(new Set(), diagnostic);
+  clearKingdeeEmployeeNumberCacheForTest();
+  resetRepository();
+  const { server, baseUrl } = await startTestServer();
+  try {
+    const config = (await fetchJson(`${baseUrl}/api/fenbeitong-expense-reimbursement/config/mock-template`)).data;
+    for (const code of ['PH022', 'X007']) {
+      const source = JSON.parse(config.mockFixedJson);
+      source.data.reimb_id = `MISSING-${code}`;
+      source.data.reimb_code = `MISSING-${code}`;
+      source.data.user.code = code;
+      const record = saveSyncedDocument(source, '', { sourceMode: 'mock', tenantKey: 'puhui' });
+      const result = await fetchJson(`${baseUrl}/api/fenbeitong-expense-reimbursement/save-erp`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceId: record.sourceId, config })
+      });
+      assert.equal(result.success, false);
+      assert.equal(result.error.code, 'KINGDEE_EMPLOYEE_MAPPING_MISSING');
+    }
+    assert.deepEqual(diagnostic.saveIds, []);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    restoreFetch();
+    restoreEnv();
+    clearKingdeeEmployeeNumberCacheForTest();
+  }
+});
+
+test('a failed grouped save releases its queue so the next source order can finish', async () => {
+  const restoreEnv = forceMockExternalEnv();
+  const diagnostic = { rejectNextSave: true, saveIds: [] };
+  const restoreFetch = stubKingdeeFetch(new Set(), diagnostic);
+  clearKingdeeEmployeeNumberCacheForTest();
+  resetRepository();
+  const { server, baseUrl } = await startTestServer();
+  try {
+    const records = [1, 2].map((index) => {
+      const source = JSON.parse(readFileSync('mock-data/fenbeitong-online-bill-valid.json', 'utf8'));
+      source.data.order.order_id = `RETRY-GROUP-${index}`;
+      source.data.order.source_order_id = `RETRY-GROUP-${index}`;
+      return saveSyncedDocument(source, '', { sourceMode: 'mock', tenantKey: 'puhui' });
+    });
+    const config = (await fetchJson(`${baseUrl}/api/fenbeitong-expense-reimbursement/config/mock-template`)).data;
+    const results = await Promise.all(records.map((record) => fetchJson(
+      `${baseUrl}/api/fenbeitong-expense-reimbursement/save-erp`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceId: record.sourceId, config })
+      }
+    )));
+    assert.equal(results[0].success, false);
+    assert.equal(results[0].error.code, 'KINGDEE_SAVE_FAILED');
+    assert.equal(results[1].success, true, JSON.stringify(results[1]));
+    assert.equal(diagnostic.saveIds.length, 1);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    restoreFetch();
+    restoreEnv();
+    clearKingdeeEmployeeNumberCacheForTest();
+  }
+});
+
 async function launchTestBrowser() {
   try {
     return await chromium.launch();
@@ -351,8 +528,8 @@ async function amountValues(page) {
   return values.map((value) => Number(value.replace(/,/g, '')));
 }
 
-async function fetchJson(url) {
-  const response = await fetch(url);
+async function fetchJson(url, options) {
+  const response = await fetch(url, options);
   return response.json();
 }
 
@@ -426,7 +603,7 @@ function forceMockExternalEnv() {
   };
 }
 
-function stubKingdeeFetch(removedErpIds) {
+function stubKingdeeFetch(removedErpIds, diagnostic = {}) {
   const previousFetch = globalThis.fetch;
   let nextId = 100033;
   const savedModels = new Map();
@@ -454,15 +631,31 @@ function stubKingdeeFetch(removedErpIds) {
         }
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
+    if (text.includes('DynamicFormService.QueryBusinessInfo')) {
+      return new Response(JSON.stringify({ Result: { ResponseStatus: { IsSuccess: true },
+        NeedReturnData: { Entrys: [{ Key: 'FEntity', Fields: [{
+          Key: 'F_ora_Date_83g', PropertyName: 'F_ora_Date_83g', FieldType: 61,
+          Name: [{ Key: 2052, Value: '提交日期' }]
+        }] }] }
+      } }), { headers: { 'Content-Type': 'application/json' } });
+    }
     if (text.endsWith('/Kingdee.BOS.WebApi.ServicesStub.DynamicFormService.ExecuteBillQuery.common.kdsvc')) {
       const query = JSON.parse(JSON.parse(String(options.body)).data);
       if (query.FormId === 'BD_Empinfo') {
+        if (diagnostic.missingEmployees) return Response.json([]);
         return Response.json([[5093315, 'PH022', query.FilterString?.[0]?.Value, '886']]);
       }
       if (query.FormId === 'BD_Department') {
         return Response.json([[6001, 'BM000006', query.FilterString?.[0]?.Value || '销售部', '886']]);
       }
+      if (query.FormId === 'FIN_OTHERS') {
+        return Response.json([[10, 'CONTACT-01', '北京分贝通科技有限公司', '886']]);
+      }
       assert.equal(query.FormId, 'ER_ExpReimbursement');
+      if (diagnostic.rebuilt && Array.isArray(query.FilterString)
+        && query.FilterString[0]?.Value === diagnostic.rebuilt.number) {
+        return Response.json([[diagnostic.rebuilt.fid, diagnostic.rebuilt.number]]);
+      }
       if (typeof query.FilterString === 'string' && query.FilterString.startsWith('FID in (')) {
         const fids = query.FilterString.slice(8, -1).split(',');
         return Response.json(fids.filter(id => savedModels.has(id) && !removedErpIds.has(id)).map(id => [id, id]));
@@ -476,12 +669,22 @@ function stubKingdeeFetch(removedErpIds) {
       const payload = JSON.parse(body.data);
       assert.equal(payload.Model.FOrgID.FNumber, '886');
       assert.ok(payload.Model.FEntity.length >= 2);
-      const currentId = String(nextId++);
+      if (diagnostic.rebuilt && String(payload.Model.FID) === diagnostic.rebuilt.oldFid) {
+        return Response.json({ Result: { ResponseStatus: { IsSuccess: false,
+          Errors: [{ Message: '数据在系统中不存在，可能已经被删除 [TableName=t_ER_ExpenseReimb]' }] } } });
+      }
+      if (diagnostic.rejectNextSave) {
+        diagnostic.rejectNextSave = false;
+        return Response.json({ Result: { ResponseStatus: { IsSuccess: false,
+          Errors: [{ Message: '测试保存失败' }] } } });
+      }
+      const currentId = payload.Model.FID ? String(payload.Model.FID) : String(nextId++);
+      diagnostic.saveIds?.push(currentId);
       savedModels.set(currentId, payload.Model);
       return new Response(JSON.stringify({
         Result: {
           Id: currentId,
-          Number: currentId,
+          Number: diagnostic.rebuilt?.fid === currentId ? diagnostic.rebuilt.number : currentId,
           ResponseStatus: { IsSuccess: true, Errors: [] }
         }
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -502,7 +705,7 @@ function stubKingdeeFetch(removedErpIds) {
           ResponseStatus: { IsSuccess: true, Errors: [] },
           Result: {
             FID: id,
-            FBillNo: id,
+            FBillNo: diagnostic.rebuilt?.fid === String(id) ? diagnostic.rebuilt.number : id,
             FOrgID: model.FOrgID,
             FProposerID: model.FProposerID,
             FRequestDeptID: model.FRequestDeptID,
@@ -512,11 +715,15 @@ function stubKingdeeFetch(removedErpIds) {
             F_ora_Text_qtr: model.F_ora_Text_qtr,
             FRequestType: model.FRequestType,
             FRealPay: model.FRealPay,
+            CONTACTUNITTYPE: model.FCONTACTUNITTYPE,
+            CONTACTUNIT: { Number: model.FCONTACTUNIT?.FNumber,
+              Name: model.FCONTACTUNITTYPE === 'FIN_OTHERS' ? '北京分贝通科技有限公司' : '测试员工' },
             BankBranchT: model.FBankBranchT,
             BankAccountNameT: model.FBankAccountNameT,
             BankAccountT: model.FBankAccountT,
             ER_ExpenseReimbEntry: model.FEntity.map((entry) => ({
               ...entry,
+              F_ora_Date_83g: diagnostic.dropSubmissionDate ? null : entry.F_ora_Date_83g,
               BankBranch: entry.FBankBranch,
               BankAccountName: entry.FBankAccountName,
               BankAccount: entry.FBankAccount
