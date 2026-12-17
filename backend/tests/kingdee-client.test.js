@@ -510,7 +510,7 @@ test('an unchanged existing bill with a signed refund is accepted without callin
   const previousFetch = globalThis.fetch;
   const expense = { FExpenseAmount: 210, FExpSubmitAmount: 210, FTaxAmt: 21, FTaxSubmitAmt: 189, F_ora_Decimal_qtr: 189 };
   const refund = { FExpenseAmount: -10, FExpSubmitAmount: -10, FTaxAmt: -1, FTaxSubmitAmt: -9, F_ora_Decimal_qtr: -9 };
-  const savedRefund = { ...refund, FTaxSubmitAmt: 9 };
+  const savedRefund = { ...refund };
   let saveCount = 0;
   globalThis.fetch = async (url, options = {}) => {
     const path = String(url);
@@ -565,8 +565,11 @@ test('an unchanged existing bill with a signed refund is accepted without callin
     assert.equal(result.recoveredExistingBill, true);
     assert.equal(result.erpFid, '127430');
     assert.equal(result.erpNumber, 'B1IELSHBX26070100003');
+    savedRefund.FTaxSubmitAmt = 9;
+    assert.equal((await saveKingdeeExpenseReimbursement(payload)).recoveredExistingBill, true);
     savedRefund.F_ora_Decimal_qtr = 9;
     await assert.rejects(saveKingdeeExpenseReimbursement(payload), { code: 'KINGDEE_EXISTING_BILL_MISMATCH' });
+    savedRefund.FTaxSubmitAmt = -9;
     savedRefund.F_ora_Decimal_qtr = -9;
     savedRefund.FExpenseAmount = 10;
     await assert.rejects(saveKingdeeExpenseReimbursement(payload), { code: 'KINGDEE_EXISTING_BILL_MISMATCH' });

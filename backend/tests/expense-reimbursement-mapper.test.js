@@ -506,6 +506,8 @@ test('keeps a negative online refund when the original expense is outside the bi
   assert.equal(preview.totalAmount, -10);
   assert.deepEqual(preview.payload.Model.FEntity.map((entry) => entry.FExpenseAmount), [-10]);
   assert.equal(preview.payload.Model.FEntity[0].FTaxSubmitAmt, -10);
+  assert.equal(preview.payload.Model.FBillTypeID.FNumber, 'BFTKBXD001_SYS');
+  assert.equal(preview.documentSummary.billTypeNumber, 'BFTKBXD001_SYS');
 });
 
 test('maps offline transport subcategory, employee, tax and route fields', () => {

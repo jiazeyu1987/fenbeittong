@@ -1662,8 +1662,9 @@ function matchesExpenseReimbursementEntries(expectedEntries, actualEntries) {
 function matchesExpenseNetAmount(expected, actual) {
   const submitted = actual.TaxSubmitAmt ?? actual.FTaxSubmitAmt;
   const net = expected.FTaxSubmitAmt;
-  // Kingdee stores the refund's standard expense amount as an absolute value.
-  // The displayed custom net amount must retain the exact signed source value.
+  // The negative reimbursement type stores this standard amount as positive
+  // while preserving the signed excluding-tax source value in the account's
+  // custom field. Match that verified Kingdee behavior explicitly.
   return sameMoney(submitted, net) || (net < 0
     && sameMoney(submitted, -net)
     && sameMoney(actual.F_ora_Decimal_qtr, net));

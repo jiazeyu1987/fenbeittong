@@ -121,6 +121,9 @@ export function buildExpenseReimbursementPreview(input) {
     } : {})
   }));
   const totalAmount = round(entries.reduce((sum, entry) => sum + entry.FExpenseAmount, 0));
+  const billTypeNumber = totalAmount < 0
+    ? config.negativeExpenseReimbursementBillTypeNumber || 'BFTKBXD001_SYS'
+    : config.expenseReimbursementBillTypeNumber || 'FYBXD001_SYS';
   const taxAmount = round(entries.reduce((sum, entry) => sum + (Number(entry.FTaxAmt) || 0), 0));
   const excludingTaxAmount = round(entries.reduce(
     (sum, entry) => sum + (Number(entry.FLOCNOTAXAMOUNT) || 0),
@@ -201,7 +204,7 @@ export function buildExpenseReimbursementPreview(input) {
           ? onlineContactUnit.number
           : employeeNumber
       ),
-      FBillTypeID: numberReference(config.expenseReimbursementBillTypeNumber || 'FYBXD001_SYS'),
+      FBillTypeID: numberReference(billTypeNumber),
       // Kingdee stores the "申请付款" choice in FRequestType; PayBox is only
       // the derived UI state returned by View.  Real records in this account
       // use 1 for an offline reimbursement requesting payment and 0 when no
@@ -355,7 +358,7 @@ export function buildExpenseReimbursementPreview(input) {
       orgNumber: requestOrgNumber,
       requestOrgNumber,
       expenseOrgNumber,
-      billTypeNumber: config.expenseReimbursementBillTypeNumber || 'FYBXD001_SYS',
+      billTypeNumber,
       employeeNumber,
       departmentNumber,
       documentDate,

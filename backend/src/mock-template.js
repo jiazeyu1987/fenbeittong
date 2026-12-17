@@ -46,6 +46,7 @@ export function buildConfigTemplate(tenantKey = 'puhui') {
   return applyReimbursementMappingDefaults({
     expenseReimbursementOrgNumber: '886',
     expenseReimbursementBillTypeNumber: 'FYBXD001_SYS',
+    negativeExpenseReimbursementBillTypeNumber: 'BFTKBXD001_SYS',
     expenseReimbursementSettlementTypeNumber: '10',
     expenseItemNumberMappings: {
       TRAVEL: 'CI011',
