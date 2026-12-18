@@ -121,12 +121,10 @@ export function buildExpenseReimbursementPreview(input) {
     } : {})
   }));
   const totalAmount = round(entries.reduce((sum, entry) => sum + entry.FExpenseAmount, 0));
-  const billTypeNumber = totalAmount < 0
-    ? config.negativeExpenseReimbursementBillTypeNumber || 'BFTKBXD001_SYS'
-    : config.expenseReimbursementBillTypeNumber || 'FYBXD001_SYS';
+  const billTypeNumber = config.expenseReimbursementBillTypeNumber || 'FYBXD001_SYS';
   const taxAmount = round(entries.reduce((sum, entry) => sum + (Number(entry.FTaxAmt) || 0), 0));
-  const excludingTaxAmount = round(entries.reduce(
-    (sum, entry) => sum + (Number(entry.FLOCNOTAXAMOUNT) || 0),
+  const excludingTaxAmount = round(mappedExpenses.reduce(
+    (sum, expense) => sum + (Number(expense.splitExcludingTaxAmount) || 0),
     0
   ));
   const requiresSourcePreservingValidationBypass = !hasCompleteEmployeeBankDetails || entries.some(
@@ -205,6 +203,8 @@ export function buildExpenseReimbursementPreview(input) {
           : employeeNumber
       ),
       FBillTypeID: numberReference(billTypeNumber),
+      // Positive and negative source amounts both use ordinary reimbursements.
+      FIsNegtiv: false,
       // Kingdee stores the "申请付款" choice in FRequestType; PayBox is only
       // the derived UI state returned by View.  Real records in this account
       // use 1 for an offline reimbursement requesting payment and 0 when no
@@ -386,6 +386,11 @@ function buildExpenseEntry({ config, document, documentDate, departmentNumber, c
     && expense.splitExcludingTaxAmount !== null;
   const taxAmount = hasExactSplit ? round(expense.splitTaxAmount) : null;
   const excludingTaxAmount = hasExactSplit ? round(expense.splitExcludingTaxAmount) : null;
+  // Untaxed fields follow each source detail, independently of the bill total.
+  // A zero-gross change order can still carry a signed tax split; preserve it.
+  const signedExcludingTaxAmount = hasExactSplit
+    ? amount === 0 ? excludingTaxAmount : Math.sign(amount) * Math.abs(excludingTaxAmount)
+    : null;
   if (hasExactSplit && round(taxAmount + excludingTaxAmount) !== amount) {
     const error = new Error(
       `分贝通费用明细 ${expense.id} 的可抵扣税额与未税金额之和不等于报销金额，已停止保存。`
@@ -403,11 +408,11 @@ function buildExpenseEntry({ config, document, documentDate, departmentNumber, c
     ? {
         FTaxRate: excludingTaxAmount !== 0 ? round(taxAmount / excludingTaxAmount * 100) : 0,
         FTaxAmt: taxAmount,
-        FLOCNOTAXAMOUNT: excludingTaxAmount,
+        FLOCNOTAXAMOUNT: signedExcludingTaxAmount,
         FLOCTAXAMOUNT: taxAmount,
         // The customer's visible grid uses this custom field for the
         // Fenbeitong untaxed amount.
-        F_ora_Decimal_qtr: excludingTaxAmount
+        F_ora_Decimal_qtr: signedExcludingTaxAmount
       }
     : {};
   return {
@@ -427,7 +432,7 @@ function buildExpenseEntry({ config, document, documentDate, departmentNumber, c
     // Never derive an absent excluding-tax amount from the gross amount or
     // invoice tax; omit it when Fenbeitong did not return the dedicated value.
     FExpenseAmount: amount,
-    ...(hasExactSplit ? { FTaxSubmitAmt: excludingTaxAmount } : {}),
+    ...(hasExactSplit ? { FTaxSubmitAmt: signedExcludingTaxAmount } : {}),
     FExpSubmitAmount: amount,
     // Keep every reimbursement detail on the same telegraphic-transfer
     // settlement method as the document header. The Kingdee detail field uses

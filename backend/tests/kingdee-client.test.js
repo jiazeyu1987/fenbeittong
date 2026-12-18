@@ -509,7 +509,7 @@ test('an unchanged existing bill with a signed refund is accepted without callin
   const restore = forceKingdeeEnv({ KINGDEE_MODE: 'real' });
   const previousFetch = globalThis.fetch;
   const expense = { FExpenseAmount: 210, FExpSubmitAmount: 210, FTaxAmt: 21, FTaxSubmitAmt: 189, F_ora_Decimal_qtr: 189 };
-  const refund = { FExpenseAmount: -10, FExpSubmitAmount: -10, FTaxAmt: -1, FTaxSubmitAmt: -9, F_ora_Decimal_qtr: -9 };
+  const refund = { FExpenseAmount: -10, FExpSubmitAmount: -10, FTaxAmt: -1, FTaxSubmitAmt: -9, FLOCNOTAXAMOUNT: -9, F_ora_Decimal_qtr: -9 };
   const savedRefund = { ...refund };
   let saveCount = 0;
   globalThis.fetch = async (url, options = {}) => {
@@ -567,13 +567,151 @@ test('an unchanged existing bill with a signed refund is accepted without callin
     assert.equal(result.erpNumber, 'B1IELSHBX26070100003');
     savedRefund.FTaxSubmitAmt = 9;
     assert.equal((await saveKingdeeExpenseReimbursement(payload)).recoveredExistingBill, true);
-    savedRefund.F_ora_Decimal_qtr = 9;
+    savedRefund.FTaxSubmitAmt = 10;
     await assert.rejects(saveKingdeeExpenseReimbursement(payload), { code: 'KINGDEE_EXISTING_BILL_MISMATCH' });
     savedRefund.FTaxSubmitAmt = -9;
+    savedRefund.FLOCNOTAXAMOUNT = 9;
+    await assert.rejects(saveKingdeeExpenseReimbursement(payload), { code: 'KINGDEE_EXISTING_BILL_MISMATCH' });
+    savedRefund.FLOCNOTAXAMOUNT = -9;
+    savedRefund.F_ora_Decimal_qtr = 9;
+    await assert.rejects(saveKingdeeExpenseReimbursement(payload), { code: 'KINGDEE_EXISTING_BILL_MISMATCH' });
     savedRefund.F_ora_Decimal_qtr = -9;
     savedRefund.FExpenseAmount = 10;
     await assert.rejects(saveKingdeeExpenseReimbursement(payload), { code: 'KINGDEE_EXISTING_BILL_MISMATCH' });
     assert.equal(saveCount, 0);
+  } finally {
+    globalThis.fetch = previousFetch;
+    restore();
+  }
+});
+
+test('ordinary reimbursement with a negative total rejects changed flags and untaxed signs', async () => {
+  const restore = forceKingdeeEnv({ KINGDEE_MODE: 'real' });
+  const previousFetch = globalThis.fetch;
+  const payload = { Model: {
+    FID: 140342,
+    FBillNo: 'TEST-NEGATIVE-UNTAXED',
+    FOrgID: { FNumber: '886' },
+    FExpAmountSum: -110,
+    FIsNegtiv: false,
+    FRequestType: '0',
+    FRealPay: true,
+    FEntity: [{ FExpenseAmount: -110, FExpSubmitAmount: -110, FTaxAmt: -10,
+      FTaxSubmitAmt: -100, FLOCNOTAXAMOUNT: -100, F_ora_Decimal_qtr: -100 }]
+  } };
+  const actualEntry = { ...payload.Model.FEntity[0] };
+  let negativeFlag = false;
+  globalThis.fetch = async (url) => {
+    const path = String(url);
+    if (path.includes('ValidateUser')) return jsonResponse({ LoginResultType: 1 }, { 'Set-Cookie': 'session=test' });
+    if (path.includes('SwitchOrg')) return jsonResponse({ Result: { ResponseStatus: { IsSuccess: true } } });
+    if (path.includes('DynamicFormService.Save')) return jsonResponse({ Result: {
+      ResponseStatus: { IsSuccess: true }, Id: 140342, Number: payload.Model.FBillNo
+    } });
+    if (path.includes('DynamicFormService.View')) return jsonResponse({ Result: {
+      ResponseStatus: { IsSuccess: true }, Result: {
+        ...payload.Model, FIsNegtiv: negativeFlag, DocumentStatus: 'A', FEntity: [actualEntry]
+      }
+    } });
+    throw new Error(`unexpected Kingdee URL: ${url}`);
+  };
+  try {
+    assert.equal((await saveKingdeeExpenseReimbursement(payload)).verificationWarning, '');
+    actualEntry.FTaxSubmitAmt = 100;
+    assert.equal((await saveKingdeeExpenseReimbursement(payload)).verificationWarning, '');
+    for (const field of ['FLOCNOTAXAMOUNT', 'F_ora_Decimal_qtr']) {
+      actualEntry[field] = 100;
+      await assert.rejects(saveKingdeeExpenseReimbursement(payload), (error) => (
+        error.code === 'KINGDEE_SAVE_TARGET_MISMATCH'
+        && error.detail.savedResult.erpFid === '140342'
+        && error.detail.mismatches.some((item) => item.field === `FEntity[0].${field}`)
+      ));
+      actualEntry[field] = -100;
+    }
+    negativeFlag = true;
+    await assert.rejects(saveKingdeeExpenseReimbursement(payload), (error) => (
+      error.code === 'KINGDEE_SAVE_TARGET_MISMATCH'
+      && error.detail.mismatches.some((item) => item.field === 'FIsNegtiv')
+    ));
+  } finally {
+    globalThis.fetch = previousFetch;
+    restore();
+  }
+});
+
+test('corrects only sign-normalized local untaxed amounts and verifies the second save', async () => {
+  const restore = forceKingdeeEnv({ KINGDEE_MODE: 'real' });
+  const previousFetch = globalThis.fetch;
+  const payload = { Model: {
+    FID: 102, FBillNo: 'SIGNED-LOCAL-UNTAXED', FOrgID: { FNumber: '886' },
+    FBillTypeID: { FNumber: 'FYBXD001_SYS' }, FIsNegtiv: false,
+    FExpAmountSum: 180, FRequestType: '0', FRealPay: true,
+    FEntity: [
+      { FExpenseAmount: 210, FExpSubmitAmount: 210, FTaxAmt: 21, FTaxSubmitAmt: 189, FLOCNOTAXAMOUNT: 189, F_ora_Decimal_qtr: 189 },
+      { FExpenseAmount: -10, FExpSubmitAmount: -10, FTaxAmt: -1, FTaxSubmitAmt: -9, FLOCNOTAXAMOUNT: -9, F_ora_Decimal_qtr: -9 },
+      { FExpenseAmount: -20, FExpSubmitAmount: -20, FTaxAmt: -2, FTaxSubmitAmt: -18, FLOCNOTAXAMOUNT: -18, F_ora_Decimal_qtr: -18 }
+    ]
+  } };
+  let mode;
+  let actualEntries;
+  let patches;
+  globalThis.fetch = async (url, options = {}) => {
+    const path = String(url);
+    if (path.includes('ValidateUser')) return jsonResponse({ LoginResultType: 1 }, { 'Set-Cookie': 'session=test' });
+    if (path.includes('SwitchOrg')) return jsonResponse({ Result: { ResponseStatus: { IsSuccess: true } } });
+    if (path.includes('DynamicFormService.Save')) {
+      const request = JSON.parse(JSON.parse(options.body).data);
+      if (request.NeedUpDateFields?.length) {
+        patches += 1;
+        assert.deepEqual(request, {
+          NeedUpDateFields: ['FEntity', 'FLOCNOTAXAMOUNT'], IsDeleteEntry: 'false',
+          IsAutoAdjustField: 'false', IsEntryBatchFill: 'false', ValidateFlag: 'false',
+          Model: { FID: 102, FEntity: [
+            { FEntryID: 202, FLOCNOTAXAMOUNT: -9 }, { FEntryID: 203, FLOCNOTAXAMOUNT: -18 }
+          ] }
+        });
+        if (mode === 'rejected') return jsonResponse({ Result: { ResponseStatus: { IsSuccess: false } } });
+        if (mode !== 'ignored') {
+          actualEntries[1].FLOCNOTAXAMOUNT = -9;
+          actualEntries[2].FLOCNOTAXAMOUNT = -18;
+        }
+      } else {
+        actualEntries = payload.Model.FEntity.map((entry, index) => ({
+          ...entry, Id: 201 + index,
+          FTaxSubmitAmt: Math.abs(entry.FTaxSubmitAmt),
+          FLOCNOTAXAMOUNT: Math.abs(entry.FLOCNOTAXAMOUNT)
+        }));
+        if (mode === 'wrong-magnitude') actualEntries[1].FLOCNOTAXAMOUNT = 10;
+        if (mode === 'wrong-gross') actualEntries[1].FExpenseAmount = 10;
+        if (mode === 'wrong-custom') actualEntries[1].F_ora_Decimal_qtr = 9;
+        if (mode === 'missing-entry-id') delete actualEntries[1].Id;
+      }
+      return jsonResponse({ Result: { Id: 102, Number: payload.Model.FBillNo, ResponseStatus: { IsSuccess: true } } });
+    }
+    if (path.includes('DynamicFormService.View')) return jsonResponse({ Result: {
+      ResponseStatus: { IsSuccess: true }, Result: {
+        ...payload.Model, Id: 102, BillNo: payload.Model.FBillNo, DocumentStatus: 'A', FEntity: actualEntries
+      }
+    } });
+    throw new Error(`unexpected Kingdee URL: ${url}`);
+  };
+  try {
+    mode = 'correct';
+    patches = 0;
+    const saved = await saveKingdeeExpenseReimbursement(payload);
+    assert.equal(saved.correctedLocalUntaxedAmounts, true);
+    assert.equal(saved.verificationWarning, '');
+    assert.equal(patches, 1);
+    assert.deepEqual(actualEntries.map((entry) => entry.FTaxSubmitAmt), [189, 9, 18]);
+    assert.deepEqual(actualEntries.map((entry) => entry.FLOCNOTAXAMOUNT), [189, -9, -18]);
+    for (mode of ['ignored', 'rejected', 'wrong-magnitude', 'wrong-gross', 'wrong-custom', 'missing-entry-id']) {
+      patches = 0;
+      await assert.rejects(saveKingdeeExpenseReimbursement(payload), (error) => (
+        ['KINGDEE_SAVE_TARGET_MISMATCH', 'KINGDEE_SAVE_LINE_MISMATCH'].includes(error.code)
+        && error.detail.savedResult.erpFid === '102'
+      ));
+      assert.equal(patches, ['ignored', 'rejected'].includes(mode) ? 1 : 0);
+    }
   } finally {
     globalThis.fetch = previousFetch;
     restore();

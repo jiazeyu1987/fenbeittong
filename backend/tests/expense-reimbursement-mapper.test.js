@@ -24,6 +24,7 @@ test('maps Fenbeitong detail directly to ER_ExpReimbursement', () => {
   assert.equal(model.FBillTypeID.FNumber, 'FYBXD001_SYS');
   assert.equal(model.FRequestType, '1');
   assert.equal(model.FRealPay, true);
+  assert.equal(model.FIsNegtiv, false);
   assert.equal(model.FCONTACTUNITTYPE, 'BD_Empinfo');
   assert.equal(model.FCONTACTUNIT.FNumber, 'PH022');
   assert.equal(model.FPaySettlleTypeID.FNumber, '10');
@@ -42,6 +43,10 @@ test('maps Fenbeitong detail directly to ER_ExpReimbursement', () => {
   assert.ok(model.FEntity.every((entry) => !Object.hasOwn(entry, 'FPayedAmount')));
   assert.equal(model.FEntity[0].FTaxSubmitAmt, 101.89);
   assert.equal(model.FEntity[0].FLOCNOTAXAMOUNT, 101.89);
+  assert.ok(model.FEntity.every((entry) => (
+    Math.sign(entry.FTaxSubmitAmt) === Math.sign(entry.FExpenseAmount)
+    && Math.sign(entry.FLOCNOTAXAMOUNT) === Math.sign(entry.FExpenseAmount)
+  )));
   assert.deepEqual(model.FEntity.map((entry) => entry.FExpID.FNumber), ['CI011', 'CI032']);
   assert.equal(model.FExpAmountSum, 228);
   assert.equal(preview.payload.ValidateFlag, 'false');
@@ -354,6 +359,7 @@ test('keeps both entries and their original tax amounts when a refund offsets th
   assert.deepEqual(entries.map((entry) => entry.FTaxAmt), [9.01, -9]);
   assert.deepEqual(entries.map((entry) => entry.FTaxSubmitAmt), [90.99, -91]);
   assert.deepEqual(entries.map((entry) => entry.FLOCNOTAXAMOUNT), [90.99, -91]);
+  assert.deepEqual(entries.map((entry) => entry.F_ora_Decimal_qtr), [90.99, -91]);
   assert.equal(preview.taxAmount, 0.01);
   assert.equal(preview.excludingTaxAmount, -0.01);
   assert.equal(preview.totalAmount, 0);
@@ -443,6 +449,8 @@ test('maps Mao Yun style positive, refund, zero-tax and value-added bill rows ex
   assert.deepEqual(preview.expenseEntries.map((entry) => entry.amount), [293, 28.77, 159, -151, 0.59]);
   assert.deepEqual(preview.expenseEntries.map((entry) => entry.taxAmount), [16.58, 0, 13.13, -12.68, 0.03]);
   assert.deepEqual(preview.expenseEntries.map((entry) => entry.excludingTaxAmount), [276.42, 28.77, 145.87, -138.32, 0.56]);
+  assert.deepEqual(preview.payload.Model.FEntity.map((entry) => entry.FTaxSubmitAmt), [276.42, 28.77, 145.87, -138.32, 0.56]);
+  assert.deepEqual(preview.payload.Model.FEntity.map((entry) => entry.FLOCNOTAXAMOUNT), [276.42, 28.77, 145.87, -138.32, 0.56]);
   assert.ok(preview.payload.Model.FEntity.every((entry) => entry.FInvoiceType === '1'));
 });
 
@@ -486,6 +494,9 @@ test('keeps a prior-period refund separate from unrelated expenses in the same c
   assert.equal(preview.taxAmount, 5.66);
   assert.equal(preview.excludingTaxAmount, 94.34);
   assert.deepEqual(preview.payload.Model.FEntity.map((entry) => entry.FExpenseAmount), [400, 400, -700]);
+  assert.deepEqual(preview.payload.Model.FEntity.map((entry) => entry.FTaxSubmitAmt), [377.36, 377.36, -660.38]);
+  assert.deepEqual(preview.payload.Model.FEntity.map((entry) => entry.F_ora_Decimal_qtr), [377.36, 377.36, -660.38]);
+  assert.deepEqual(preview.payload.Model.FEntity.map((entry) => entry.FLOCNOTAXAMOUNT), [377.36, 377.36, -660.38]);
 });
 
 test('keeps a negative online refund when the original expense is outside the bill', () => {
@@ -504,10 +515,55 @@ test('keeps a negative online refund when the original expense is outside the bi
     config
   });
   assert.equal(preview.totalAmount, -10);
+  assert.equal(preview.payload.Model.FIsNegtiv, false);
+  assert.equal(preview.payload.Model.FRequestType, '0');
+  assert.equal(preview.payload.Model.FRealPay, true);
   assert.deepEqual(preview.payload.Model.FEntity.map((entry) => entry.FExpenseAmount), [-10]);
   assert.equal(preview.payload.Model.FEntity[0].FTaxSubmitAmt, -10);
-  assert.equal(preview.payload.Model.FBillTypeID.FNumber, 'BFTKBXD001_SYS');
-  assert.equal(preview.documentSummary.billTypeNumber, 'BFTKBXD001_SYS');
+  assert.equal(preview.payload.Model.FEntity[0].FLOCNOTAXAMOUNT, -10);
+  assert.equal(preview.payload.Model.FEntity[0].F_ora_Decimal_qtr, -10);
+  assert.equal(Math.sign(preview.payload.Model.FEntity[0].FTaxSubmitAmt), Math.sign(preview.payload.Model.FEntity[0].FExpenseAmount));
+  assert.equal(Math.sign(preview.payload.Model.FEntity[0].FLOCNOTAXAMOUNT), Math.sign(preview.payload.Model.FEntity[0].FExpenseAmount));
+  assert.equal(preview.payload.Model.FBillTypeID.FNumber, 'FYBXD001_SYS');
+  assert.equal(preview.documentSummary.billTypeNumber, 'FYBXD001_SYS');
+});
+
+test('a negative reimbursement preserves positive and negative detail signs in untaxed fields', () => {
+  const config = buildMockTemplate();
+  const source = JSON.parse(readFileSync('mock-data/fenbeitong-online-bill-valid.json', 'utf8'));
+  const common = { ...source.data.order, order_category: 3, business_line_name: '用车', expense_category_code: 'CI008' };
+  source.data.orders = [{
+    ...common,
+    order_id: 'NEGATIVE-DOCUMENT-POSITIVE-LINE',
+    source_detail_id: 'NEGATIVE-DOCUMENT-POSITIVE-LINE',
+    repayment_total_amount: 5,
+    reference_deductible_total_amount: 0,
+    reference_non_deductible_amount: 5
+  }, {
+    ...common,
+    order_id: 'NEGATIVE-DOCUMENT-REFUND-LINE',
+    source_detail_id: 'NEGATIVE-DOCUMENT-REFUND-LINE',
+    repayment_total_amount: -10,
+    reference_deductible_total_amount: 0,
+    reference_non_deductible_amount: -10
+  }];
+  delete source.data.order;
+
+  const preview = buildExpenseReimbursementPreview({
+    fixedJson: JSON.stringify(source),
+    documentDate: '2026-07-15',
+    config
+  });
+  const entries = preview.payload.Model.FEntity;
+  assert.equal(preview.totalAmount, -5);
+  assert.equal(preview.payload.Model.FIsNegtiv, false);
+  assert.equal(preview.payload.Model.FRequestType, '0');
+  assert.equal(preview.payload.Model.FRealPay, true);
+  assert.equal(preview.payload.Model.FBillTypeID.FNumber, 'FYBXD001_SYS');
+  assert.deepEqual(entries.map((entry) => entry.FExpenseAmount), [5, -10]);
+  assert.deepEqual(entries.map((entry) => entry.FTaxSubmitAmt), [5, -10]);
+  assert.deepEqual(entries.map((entry) => entry.FLOCNOTAXAMOUNT), [5, -10]);
+  assert.deepEqual(entries.map((entry) => entry.F_ora_Decimal_qtr), [5, -10]);
 });
 
 test('maps offline transport subcategory, employee, tax and route fields', () => {

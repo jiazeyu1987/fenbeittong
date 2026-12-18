@@ -7,6 +7,7 @@ Target contract:
 - FormId: `ER_ExpReimbursement`
 - Organization: `886`
 - Bill type: `FYBXD001_SYS`
+- Positive and negative totals both use ordinary expense reimbursements; each detail's untaxed fields follow that detail's source amount sign.
 - Applicant/contact unit: mapped Kingdee employee
 - Request/expense department: mapped Kingdee department
 - Detail entity: `FEntity`, one row per offline expense or online bill-order row
