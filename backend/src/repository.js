@@ -872,6 +872,7 @@ export function markPushedToErp(sourceId, erpResult, options = {}) {
         lastErpRetryErrorCode: '',
         erpVerificationPending: false,
         erpVerificationMismatches: [],
+        erpUntaxedDiagnostic: null,
         lastErpRetryErrorMessage: '',
         lastErpRetryErrorAt: '',
         updateTime: now()
@@ -891,6 +892,7 @@ export function markPushedToErp(sourceId, erpResult, options = {}) {
     processStage: 'ERP_EXPENSE_REIMBURSEMENT_SAVED',
     erpVerificationPending: false,
     erpVerificationMismatches: [],
+    erpUntaxedDiagnostic: null,
     kingdeeAcctIdKey: options.kingdeeAcctIdKey
       || state.integrationSelection.kingdeeAcctIdKey,
     erpFid: erpResult.erpFid,
@@ -930,6 +932,7 @@ export function isKingdeeSaveVerificationFailure(code) {
     || code === 'KINGDEE_BUSINESS_LINE_MISMATCH'
     || code === 'KINGDEE_SOURCE_DATES_MISMATCH'
     || code === 'KINGDEE_SAVE_TARGET_MISMATCH'
+    || code === 'KINGDEE_SAVE_LINE_MISMATCH'
     || code === 'KINGDEE_SAVE_SOURCE_TYPE_MISMATCH'
     || code === 'KINGDEE_SAVE_PAYMENT_CHECKBOX_MISMATCH'
     || code === 'KINGDEE_SAVE_VERIFICATION_UNAVAILABLE';
@@ -956,6 +959,7 @@ export function preserveKingdeeSaveVerificationFailure(sourceId, error) {
     lastErpRetryErrorCode: error.code,
     erpVerificationPending: true,
     erpVerificationMismatches: error.detail?.mismatches || [],
+    erpUntaxedDiagnostic: error.detail?.untaxedDiagnostic || null,
     lastErpRetryErrorMessage: error.message,
     lastErpRetryErrorAt: now(),
     updateTime: now()
@@ -968,7 +972,8 @@ export function preserveKingdeeSaveVerificationFailure(sourceId, error) {
   }[error.code] || 'ERP_SAVE_VERIFY';
   appendOperation(state, action, 'FAILED', {
     sourceId, erpFid: result.erpFid, erpNumber: result.erpNumber, code: error.code,
-    mismatches: error.detail?.mismatches || []
+    mismatches: error.detail?.mismatches || [],
+    untaxedDiagnostic: error.detail?.untaxedDiagnostic || null
   });
   persistState(state);
   return structuredClone(state.voucherRecords[sourceId]);

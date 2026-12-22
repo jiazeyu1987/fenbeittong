@@ -741,14 +741,17 @@ test('failed forced regeneration restores the previous ERP voucher', () => {
 
 for (const code of ['KINGDEE_PAYMENT_BANK_FIELDS_MISMATCH', 'KINGDEE_BUSINESS_LINE_MISMATCH',
   'KINGDEE_SOURCE_DATES_MISMATCH', 'KINGDEE_SAVE_VERIFICATION_UNAVAILABLE', 'KINGDEE_SAVE_TARGET_MISMATCH',
-  'KINGDEE_SAVE_SOURCE_TYPE_MISMATCH', 'KINGDEE_SAVE_PAYMENT_CHECKBOX_MISMATCH']) {
+  'KINGDEE_SAVE_LINE_MISMATCH', 'KINGDEE_SAVE_SOURCE_TYPE_MISMATCH', 'KINGDEE_SAVE_PAYMENT_CHECKBOX_MISMATCH']) {
 test(`${code} retains the saved ID without marking success and retry completes the same bill`, () => {
   resetRepository();
   const config = buildMockTemplate();
   const preview = buildVoucherPreview({ fixedJson: config.mockFixedJson, config });
   savePreparedRecord(preview);
   const result = { simulated: false, mockReplacement: false, mode: 'real', erpFid: '77', erpNumber: 'BANK-TEST', documentStatus: 'A' };
-  const error = { code, message: '保存后字段校验失败', detail: { savedResult: result } };
+  const diagnostic = { stage: 'correction_rejected', correctionAttempted: true,
+    initialMismatches: [{ field: 'FEntity[0].FLOCNOTAXAMOUNT', expected: -9, actual: 9 }],
+    response: { success: false, errors: [{ message: '字段不允许更新' }] } };
+  const error = { code, message: '保存后字段校验失败', detail: { savedResult: result, untaxedDiagnostic: diagnostic } };
   preserveKingdeeSaveVerificationFailure(preview.sourceId, error);
   clearStateCacheForTest();
   const pending = findPreparedRecord(preview.sourceId);
@@ -756,6 +759,7 @@ test(`${code} retains the saved ID without marking success and retry completes t
   assert.equal(isRealPushedRecord(pending), false);
   assert.equal(pending.lastErpRetryErrorCode, error.code);
   assert.equal(pending.erpVerificationPending, true);
+  assert.deepEqual(pending.erpUntaxedDiagnostic, diagnostic);
   savePreparedRecord(preview, { forceRetry: true });
   assert.equal(findPreparedRecord(preview.sourceId).erpFid, '77');
   assert.throws(() => markPushedToErp(preview.sourceId, { ...result, erpFid: '78' }), /original Kingdee bill/);
@@ -764,6 +768,7 @@ test(`${code} retains the saved ID without marking success and retry completes t
   assert.equal(saved.erpFid, '77');
   assert.equal(saved.lastErpRetryErrorCode, '');
   assert.equal(saved.erpVerificationPending, false);
+  assert.equal(saved.erpUntaxedDiagnostic, null);
 });
 }
 

@@ -11,6 +11,7 @@ import {
 
 import { encodeCsvCell } from './csv-export.js';
 import { summarizeExpenseInvoices } from './invoice-fields.js';
+import { expenseDisplayAmounts, sourceAmount } from './expense-display-amounts.js';
 import { calculatePagination, visiblePageNumbers } from './pagination.js';
 import { formatFieldMapping, parseFieldMapping } from './field-mapping.js';
 import { saveCsvToDesktop } from './desktop-export.js';
@@ -260,6 +261,30 @@ financeQueuePanel.addEventListener('click', (event) => {
     return;
   }
   setLedgerSort(sortButton.dataset.sortField);
+});
+const missingBillPanel = document.querySelector('#missingBillPanel');
+const missingBillList = missingBillPanel.querySelector('textarea');
+const copyBillsButton = missingBillPanel.querySelector('button');
+let missingBillTrigger;
+let closeBillTimer;
+missingBillPanel.addEventListener('pointerenter', () => clearTimeout(closeBillTimer));
+missingBillPanel.addEventListener('pointerleave', deferHideMissingBills);
+missingBillPanel.addEventListener('focusout', deferHideMissingBills);
+copyBillsButton.addEventListener('click', copyMissingLedgerNumbers);
+window.addEventListener('scroll', (event) => {
+  if (!missingBillTrigger || missingBillPanel.contains(event.target)) return;
+  if (missingBillTrigger.matches(':hover, :focus')) positionMissingBills(missingBillTrigger);
+  else hideMissingBills();
+}, true);
+window.addEventListener('resize', hideMissingBills);
+document.addEventListener('pointerdown', (event) => {
+  if (!missingBillPanel.contains(event.target) && event.target !== missingBillTrigger) hideMissingBills();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && missingBillTrigger) {
+    if (missingBillPanel.contains(document.activeElement)) missingBillTrigger.focus();
+    hideMissingBills();
+  }
 });
 sourceSearchInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') {
@@ -1475,8 +1500,8 @@ function renderSourceQueue(records) {
         ${renderLedgerCell('employeeAccountName', escapeHtml(summary.employeeAccountName))}
         ${renderLedgerCell('employeeBankAccount', escapeHtml(summary.employeeBankAccount))}
         ${renderLedgerCell('departmentAttributionAmount', formatMoney(summary.departmentAttributionAmount), 'amount')}
-        ${renderLedgerCell('splitTaxAmount', formatSplitMoney(summary, 'splitTaxAmount'), 'amount')}
-        ${renderLedgerCell('splitExcludingTaxAmount', formatSplitMoney(summary, 'splitExcludingTaxAmount'), 'amount')}
+        ${renderLedgerCell('splitTaxAmount', renderSplitMoney(summary, 'splitTaxAmount'), 'amount')}
+        ${renderLedgerCell('splitExcludingTaxAmount', renderSplitMoney(summary, 'splitExcludingTaxAmount'), 'amount')}
         ${renderLedgerCell('expenseCategories', escapeHtml(displayExpenseCategories(record, summary.expenseCategories)))}
         ${renderLedgerCell('businessLine', escapeHtml(summary.businessLine))}
         ${renderLedgerCell('reason', escapeHtml(summary.reason))}
@@ -1613,23 +1638,33 @@ function renderLedgerTotals(records) {
     'paymentAmount'
   ]);
   const totals = Object.fromEntries([...amountKeys].map((key) => [key, 0]));
-  let taxMappingComplete = true;
+  const splitKeys = new Set(['splitTaxAmount', 'splitExcludingTaxAmount']);
+  hideMissingBills();
+  const missingSourceCodes = Object.fromEntries([...splitKeys].map((key) => [key, []]));
+  const invoiceCounts = Object.fromEntries([...splitKeys].map((key) => [key, 0]));
   for (const record of records) {
     const summary = buildSourceSummary(record);
-    taxMappingComplete = taxMappingComplete && summary.taxMappingComplete !== false;
     for (const key of amountKeys) {
-      const amount = Number(summary[key]);
+      const value = summary[key];
+      if (splitKeys.has(key) && (value == null || value === '' || !Number.isFinite(Number(value)))) {
+        missingSourceCodes[key].push(displaySourceCode(record));
+        continue;
+      }
+      const amount = Number(value);
       if (Number.isFinite(amount)) totals[key] += amount;
+      if (splitKeys.has(key) && summary[`${key}Source`] === 'invoice') invoiceCounts[key] += 1;
     }
   }
   const cells = ledgerColumnDefinitions().map((column) => {
-    const unresolvedSplitTotal = !taxMappingComplete
-      && (column.key === 'splitTaxAmount' || column.key === 'splitExcludingTaxAmount');
-    const content = unresolvedSplitTotal
-      ? ''
-      : amountKeys.has(column.key)
-        ? formatMoney(roundMoney(totals[column.key]))
-        : '';
+    let content = amountKeys.has(column.key) ? formatMoney(roundMoney(totals[column.key])) : '';
+    const missingCount = missingSourceCodes[column.key]?.length || 0;
+    if (missingCount) {
+      const knownTotal = missingCount < records.length ? content : '—';
+      content = `<span title="当前筛选结果中有${missingCount}条缺少${column.label}，仅合计已取得的金额">${knownTotal}</span>
+        <button type="button" class="ledger-total-incomplete" aria-controls="missingBillPanel" aria-expanded="false"
+          aria-label="查看缺少${column.label}的${missingCount}条明细单号" data-label="${column.label}">${missingCount < records.length ? '已知合计 · ' : ''}缺${missingCount}条</button>`;
+    }
+    if (invoiceCounts[column.key]) content += `<small class="ledger-amount-source">含发票金额${invoiceCounts[column.key]}条</small>`;
     return renderLedgerCell(column.key, content, amountKeys.has(column.key) ? 'amount' : '');
   }).join('');
   sourceQueueTotals.innerHTML = `
@@ -1639,6 +1674,75 @@ function renderLedgerTotals(records) {
       <td data-column-key="operationPanel"></td>
     </tr>
   `;
+  for (const button of sourceQueueTotals.querySelectorAll('.ledger-total-incomplete')) {
+    const codes = [...new Set(missingSourceCodes[button.closest('td').dataset.columnKey])];
+    const show = () => showMissingBills(button, codes);
+    button.addEventListener('pointerenter', show);
+    button.addEventListener('pointerleave', deferHideMissingBills);
+    button.addEventListener('focus', show);
+    button.addEventListener('blur', deferHideMissingBills);
+    button.addEventListener('click', () => {
+      show();
+      copyBillsButton.focus({ preventScroll: true });
+    });
+  }
+}
+
+function showMissingBills(button, codes) {
+  clearTimeout(closeBillTimer);
+  if (missingBillTrigger === button) return;
+  hideMissingBills();
+  missingBillTrigger = button;
+  button.setAttribute('aria-expanded', 'true');
+  document.querySelector('#missingBillTitle').textContent = `缺少${button.dataset.label} · ${codes.length}张单`;
+  missingBillList.value = codes.join('\n');
+  missingBillList.rows = Math.min(8, codes.length);
+  copyBillsButton.textContent = '复制单号';
+  missingBillPanel.hidden = false;
+  positionMissingBills(button);
+}
+
+function positionMissingBills(button) {
+  const rect = button.getBoundingClientRect();
+  const { offsetWidth: width, offsetHeight: height } = missingBillPanel;
+  const left = rect.left + (rect.width - width) / 2;
+  missingBillPanel.style.left = Math.max(8, Math.min(left, innerWidth - width - 8)) + 'px';
+  const top = rect.top > height + 12 ? rect.top - height - 4 : rect.bottom + 4;
+  missingBillPanel.style.top = Math.max(8, Math.min(top, innerHeight - height - 8)) + 'px';
+}
+
+function deferHideMissingBills() {
+  clearTimeout(closeBillTimer);
+  closeBillTimer = setTimeout(() => {
+    if (!missingBillPanel.matches(':hover, :focus-within') && !missingBillTrigger?.matches(':hover, :focus')) {
+      hideMissingBills();
+    }
+  }, 220);
+}
+
+function hideMissingBills() {
+  clearTimeout(closeBillTimer);
+  missingBillPanel.hidden = true;
+  missingBillTrigger?.setAttribute('aria-expanded', 'false');
+  missingBillTrigger = null;
+}
+
+async function copyMissingLedgerNumbers() {
+  const trigger = missingBillTrigger;
+  try {
+    await navigator.clipboard.writeText(missingBillList.value);
+  } catch {
+    if (trigger !== missingBillTrigger) return;
+    missingBillList.focus();
+    missingBillList.select();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch { /* Keep the text selected. */ }
+    if (!copied) {
+      copyBillsButton.textContent = '请按 Ctrl+C';
+      return;
+    }
+  }
+  if (trigger === missingBillTrigger) copyBillsButton.textContent = '已复制';
 }
 
 function ledgerSearchValue(record, summary, field) {
@@ -1940,8 +2044,8 @@ function renderFinanceReview(preview) {
         <div><dt>来源单号</dt><dd>${escapeHtml(displaySourceCode(selectedRecord))}</dd></div>
         <div><dt>报销人</dt><dd>${escapeHtml(displayRequester(selectedRecord, summary.requester))}</dd></div>
         <div><dt>部门</dt><dd>${escapeHtml(summary.department)}</dd></div>
-        <div><dt>可抵扣税额</dt><dd>${formatSplitMoney(summary, 'splitTaxAmount')}</dd></div>
-        <div><dt>未税金额</dt><dd>${formatSplitMoney(summary, 'splitExcludingTaxAmount')}</dd></div>
+        <div><dt>税额</dt><dd>${renderSplitMoney(summary, 'splitTaxAmount')}</dd></div>
+        <div><dt>不含税金额</dt><dd>${renderSplitMoney(summary, 'splitExcludingTaxAmount')}</dd></div>
         <div><dt>费用归属部门金额</dt><dd>${formatMoney(summary.departmentAttributionAmount)}</dd></div>
       </dl>
     `;
@@ -2075,10 +2179,10 @@ function buildSourceSummary(record) {
       ?? splitAmounts.departmentAttributionAmount);
     const splitTaxAmount = isOfflineReimbursement
       ? splitAmounts.splitTaxAmount
-      : Number(record.splitTaxAmount ?? splitAmounts.splitTaxAmount);
+      : sourceAmount(record.splitTaxAmount);
     const splitExcludingTaxAmount = isOfflineReimbursement
       ? splitAmounts.splitExcludingTaxAmount
-      : Number(record.splitExcludingTaxAmount ?? (departmentAttributionAmount - splitTaxAmount));
+      : sourceAmount(record.splitExcludingTaxAmount);
     const documentTaxMappingComplete = isOfflineReimbursement
       ? splitAmounts.taxMappingComplete
       : record.taxMappingComplete !== false;
@@ -2103,12 +2207,10 @@ function buildSourceSummary(record) {
       purpose: expense?.purpose ?? record.purpose ?? '',
       expenseDepartment: expense?.expenseDepartment ?? record.expenseDepartment ?? '',
       totalAmount: expense?.departmentAttributionAmount ?? departmentAttributionAmount,
-      splitTaxAmount: taxMappingComplete
-        ? (expense ? expense.splitTaxAmount : splitTaxAmount)
-        : null,
-      splitExcludingTaxAmount: taxMappingComplete
-        ? (expense ? expense.splitExcludingTaxAmount : splitExcludingTaxAmount)
-        : null,
+      splitTaxAmount: expense ? expense.splitTaxAmount : splitTaxAmount,
+      splitExcludingTaxAmount: expense ? expense.splitExcludingTaxAmount : splitExcludingTaxAmount,
+      splitTaxAmountSource: expense?.splitTaxAmountSource || splitAmounts.splitTaxAmountSource || '',
+      splitExcludingTaxAmountSource: expense?.splitExcludingTaxAmountSource || splitAmounts.splitExcludingTaxAmountSource || '',
       taxMappingComplete,
       documentTaxMappingComplete,
       departmentAttributionAmount: expense ? expense.departmentAttributionAmount : departmentAttributionAmount,
@@ -2210,8 +2312,10 @@ function sourceLedgerExpense(expense) {
     categoryCode: expense.cost_category?.code || '',
     purpose: String(customFields.get('expense_category_desc') || expense.reason || ''),
     expenseDate: dateOnly(customFields.get('date_of_expense')),
-    splitTaxAmount: split.resolved ? split.taxAmount : null,
-    splitExcludingTaxAmount: split.resolved ? split.excludingTaxAmount : null,
+    splitTaxAmount: split.taxAmount,
+    splitExcludingTaxAmount: split.excludingTaxAmount,
+    splitTaxAmountSource: split.taxSource,
+    splitExcludingTaxAmountSource: split.excludingTaxSource,
     taxMappingComplete: split.resolved,
     departmentAttributionAmount,
     startLocation: sourceLocationName(customFields.get('start_location')),
@@ -2267,22 +2371,30 @@ function fenbeitongSplitAmounts(expenses) {
   let splitExcludingTaxAmount = 0;
   let departmentAttributionAmount = 0;
   let taxMappingComplete = true;
+  let taxComplete = true;
+  let excludingTaxComplete = true;
+  let invoiceTax = false;
+  let invoiceUntaxed = false;
   for (const expense of Array.isArray(expenses) ? expenses : []) {
     const departmentAmount = expenseDepartmentAttributionAmount(expense);
     departmentAttributionAmount += departmentAmount;
     const split = expenseSplitAmounts(expense);
     taxMappingComplete = taxMappingComplete && split.resolved;
-    if (split.resolved) {
-      splitTaxAmount += split.taxAmount;
-      splitExcludingTaxAmount += split.excludingTaxAmount;
-    }
+    taxComplete = taxComplete && split.taxAmount !== null;
+    excludingTaxComplete = excludingTaxComplete && split.excludingTaxAmount !== null;
+    if (split.taxAmount !== null) splitTaxAmount += split.taxAmount;
+    if (split.excludingTaxAmount !== null) splitExcludingTaxAmount += split.excludingTaxAmount;
+    invoiceTax ||= split.taxSource === 'invoice';
+    invoiceUntaxed ||= split.excludingTaxSource === 'invoice';
   }
   splitTaxAmount = roundMoney(splitTaxAmount);
   splitExcludingTaxAmount = roundMoney(splitExcludingTaxAmount);
   departmentAttributionAmount = roundMoney(departmentAttributionAmount);
   return {
-    splitTaxAmount: taxMappingComplete ? splitTaxAmount : null,
-    splitExcludingTaxAmount: taxMappingComplete ? splitExcludingTaxAmount : null,
+    splitTaxAmount: taxComplete ? splitTaxAmount : null,
+    splitExcludingTaxAmount: excludingTaxComplete ? splitExcludingTaxAmount : null,
+    splitTaxAmountSource: invoiceTax ? 'mixed' : '',
+    splitExcludingTaxAmountSource: invoiceUntaxed ? 'mixed' : '',
     departmentAttributionAmount,
     taxMappingComplete
   };
@@ -2300,60 +2412,7 @@ function expenseDepartmentAttributionAmount(expense) {
 }
 
 function expenseSplitAmounts(expense) {
-  return directExpenseSplitAmounts(expense);
-}
-
-function invoiceSplitAmounts(invoice) {
-  const total = Number(invoice?.total_amount || 0);
-  const used = Number(invoice?.used_amount ?? invoice?.standard_trade_amt);
-  if (!Number.isFinite(total) || !Number.isFinite(used)
-    || roundMoney(total) <= 0 || roundMoney(used) !== roundMoney(total)) {
-    return unresolvedSplit();
-  }
-  const taxAmount = explicitAmount(invoice?.tax_amount);
-  const excludingTaxAmount = explicitAmount(invoice?.exclude_tax_amount);
-  if (taxAmount === null || excludingTaxAmount === null
-    || roundMoney(taxAmount + excludingTaxAmount) !== roundMoney(used)) {
-    return unresolvedSplit();
-  }
-  return { taxAmount, excludingTaxAmount, resolved: true };
-}
-
-function directExpenseSplitAmounts(expense) {
-  const fields = Array.isArray(expense?.cost_custom_fields) ? expense.cost_custom_fields : [];
-  const taxAmount = explicitCustomAmount(
-    fields,
-    ['\u53ef\u62b5\u6263\u7a0e\u989d'],
-    ['deductible_tax']
-  );
-  const excludingTaxAmount = explicitCustomAmount(
-    fields,
-    ['\u672a\u7a0e\u91d1\u989d'],
-    ['untaxed_amount']
-  );
-  if (taxAmount === null || excludingTaxAmount === null) {
-    return unresolvedSplit();
-  }
-  return { taxAmount, excludingTaxAmount, resolved: true };
-}
-
-function explicitCustomAmount(fields, exactTitles, exactCodes) {
-  const field = fields.find((item) => {
-    const title = String(item?.title || item?.name || '').trim();
-    const code = String(item?.field_code || '').trim();
-    return exactTitles.includes(title) || exactCodes.includes(code);
-  });
-  return explicitAmount(field?.detail);
-}
-
-function explicitAmount(rawValue) {
-  if (rawValue === undefined || rawValue === null || rawValue === '') return null;
-  const amount = Number(rawValue);
-  return Number.isFinite(amount) ? roundMoney(amount) : null;
-}
-
-function unresolvedSplit() {
-  return { taxAmount: null, excludingTaxAmount: null, resolved: false };
+  return expenseDisplayAmounts(expense);
 }
 
 function roundMoney(value) {
@@ -2813,7 +2872,14 @@ function formatMoney(value) {
 }
 
 function formatSplitMoney(summary, field) {
-  return summary.taxMappingComplete === false ? '' : formatMoney(summary[field]);
+  return formatOptionalMoney(summary[field]);
+}
+
+function renderSplitMoney(summary, field) {
+  const text = formatSplitMoney(summary, field);
+  const source = summary[`${field}Source`];
+  if (!text || !['invoice', 'mixed'].includes(source)) return text;
+  return `<span title="包含分贝通发票原始金额，未按本次报销金额分摊">${text}<small class="ledger-amount-source">${source === 'mixed' ? '含发票金额' : '发票金额'}</small></span>`;
 }
 
 function formatOptionalMoney(value) {

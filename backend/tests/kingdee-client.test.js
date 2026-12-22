@@ -585,7 +585,7 @@ test('an unchanged existing bill with a signed refund is accepted without callin
   }
 });
 
-test('ordinary reimbursement with a negative total rejects changed flags and untaxed signs', async () => {
+test('refunds allow positive Kingdee expense magnitude only, rejecting changed gross, tax, net or flags', async () => {
   const restore = forceKingdeeEnv({ KINGDEE_MODE: 'real' });
   const previousFetch = globalThis.fetch;
   const payload = { Model: {
@@ -619,6 +619,20 @@ test('ordinary reimbursement with a negative total rejects changed flags and unt
     assert.equal((await saveKingdeeExpenseReimbursement(payload)).verificationWarning, '');
     actualEntry.FTaxSubmitAmt = 100;
     assert.equal((await saveKingdeeExpenseReimbursement(payload)).verificationWarning, '');
+    for (const field of ['FExpenseAmount', 'FExpSubmitAmount', 'FTaxAmt']) {
+      actualEntry[field] *= -1;
+      await assert.rejects(saveKingdeeExpenseReimbursement(payload), (error) => (
+        error.code === 'KINGDEE_SAVE_LINE_MISMATCH' && error.detail.savedResult.erpFid === '140342'
+      ));
+      actualEntry[field] *= -1;
+    }
+    actualEntry.FTaxSubmitAmt = 101;
+    await assert.rejects(saveKingdeeExpenseReimbursement(payload), (error) => (
+      error.code === 'KINGDEE_SAVE_TARGET_MISMATCH'
+      && error.detail.savedResult.erpFid === '140342'
+      && error.detail.mismatches.some((item) => item.field === 'FEntity[0].FTaxSubmitAmt')
+    ));
+    actualEntry.FTaxSubmitAmt = -100;
     for (const field of ['FLOCNOTAXAMOUNT', 'F_ora_Decimal_qtr']) {
       actualEntry[field] = 100;
       await assert.rejects(saveKingdeeExpenseReimbursement(payload), (error) => (
@@ -639,7 +653,7 @@ test('ordinary reimbursement with a negative total rejects changed flags and unt
   }
 });
 
-test('corrects only sign-normalized local untaxed amounts and verifies the second save', async () => {
+test('corrects sign reversals in either untaxed field and verifies both after the second save', async () => {
   const restore = forceKingdeeEnv({ KINGDEE_MODE: 'real' });
   const previousFetch = globalThis.fetch;
   const payload = { Model: {
@@ -663,27 +677,40 @@ test('corrects only sign-normalized local untaxed amounts and verifies the secon
       const request = JSON.parse(JSON.parse(options.body).data);
       if (request.NeedUpDateFields?.length) {
         patches += 1;
+        const fields = mode === 'normalized-custom' ? ['F_ora_Decimal_qtr']
+          : ['normalized-both', 'partial-both'].includes(mode)
+            ? ['FLOCNOTAXAMOUNT', 'F_ora_Decimal_qtr']
+            : ['FLOCNOTAXAMOUNT'];
         assert.deepEqual(request, {
-          NeedUpDateFields: ['FEntity', 'FLOCNOTAXAMOUNT'], IsDeleteEntry: 'false',
+          NeedUpDateFields: ['FEntity', ...fields], IsDeleteEntry: 'false',
           IsAutoAdjustField: 'false', IsEntryBatchFill: 'false', ValidateFlag: 'false',
-          Model: { FID: 102, FEntity: [
-            { FEntryID: 202, FLOCNOTAXAMOUNT: -9 }, { FEntryID: 203, FLOCNOTAXAMOUNT: -18 }
-          ] }
+          Model: { FID: 102, FEntity: [202, 203].map((entryId, index) => ({
+            FEntryID: entryId, ...Object.fromEntries(fields.map((field) => [field, [-9, -18][index]]))
+          })) }
         });
-        if (mode === 'rejected') return jsonResponse({ Result: { ResponseStatus: { IsSuccess: false } } });
+        if (mode === 'transport-error') throw new Error('test connection interrupted');
+        if (mode === 'rejected') return jsonResponse({ Result: { ResponseStatus: {
+          IsSuccess: false, Errors: [{ FieldName: 'FLOCNOTAXAMOUNT', Message: '测试：字段不允许更新' }]
+        } } });
         if (mode !== 'ignored') {
-          actualEntries[1].FLOCNOTAXAMOUNT = -9;
-          actualEntries[2].FLOCNOTAXAMOUNT = -18;
+          for (const entry of request.Model.FEntity) {
+            const actual = actualEntries.find((row) => row.Id === entry.FEntryID);
+            for (const field of fields) {
+              if (mode !== 'partial-both' || field !== 'F_ora_Decimal_qtr') actual[field] = entry[field];
+            }
+          }
         }
       } else {
         actualEntries = payload.Model.FEntity.map((entry, index) => ({
           ...entry, Id: 201 + index,
           FTaxSubmitAmt: Math.abs(entry.FTaxSubmitAmt),
-          FLOCNOTAXAMOUNT: Math.abs(entry.FLOCNOTAXAMOUNT)
+          FLOCNOTAXAMOUNT: mode === 'normalized-custom' ? entry.FLOCNOTAXAMOUNT : Math.abs(entry.FLOCNOTAXAMOUNT),
+          F_ora_Decimal_qtr: ['normalized-custom', 'normalized-both', 'partial-both'].includes(mode)
+            ? Math.abs(entry.F_ora_Decimal_qtr) : entry.F_ora_Decimal_qtr
         }));
         if (mode === 'wrong-magnitude') actualEntries[1].FLOCNOTAXAMOUNT = 10;
         if (mode === 'wrong-gross') actualEntries[1].FExpenseAmount = 10;
-        if (mode === 'wrong-custom') actualEntries[1].F_ora_Decimal_qtr = 9;
+        if (mode === 'wrong-custom') actualEntries[1].F_ora_Decimal_qtr = 10;
         if (mode === 'missing-entry-id') delete actualEntries[1].Id;
       }
       return jsonResponse({ Result: { Id: 102, Number: payload.Model.FBillNo, ResponseStatus: { IsSuccess: true } } });
@@ -696,21 +723,40 @@ test('corrects only sign-normalized local untaxed amounts and verifies the secon
     throw new Error(`unexpected Kingdee URL: ${url}`);
   };
   try {
-    mode = 'correct';
-    patches = 0;
-    const saved = await saveKingdeeExpenseReimbursement(payload);
-    assert.equal(saved.correctedLocalUntaxedAmounts, true);
-    assert.equal(saved.verificationWarning, '');
-    assert.equal(patches, 1);
-    assert.deepEqual(actualEntries.map((entry) => entry.FTaxSubmitAmt), [189, 9, 18]);
-    assert.deepEqual(actualEntries.map((entry) => entry.FLOCNOTAXAMOUNT), [189, -9, -18]);
-    for (mode of ['ignored', 'rejected', 'wrong-magnitude', 'wrong-gross', 'wrong-custom', 'missing-entry-id']) {
+    for (mode of ['correct', 'normalized-both', 'normalized-custom']) {
       patches = 0;
-      await assert.rejects(saveKingdeeExpenseReimbursement(payload), (error) => (
-        ['KINGDEE_SAVE_TARGET_MISMATCH', 'KINGDEE_SAVE_LINE_MISMATCH'].includes(error.code)
-        && error.detail.savedResult.erpFid === '102'
-      ));
-      assert.equal(patches, ['ignored', 'rejected'].includes(mode) ? 1 : 0);
+      const saved = await saveKingdeeExpenseReimbursement(payload);
+      assert.equal(saved.correctedLocalUntaxedAmounts, true);
+      assert.equal(saved.verificationWarning, '');
+      assert.equal(patches, 1);
+      assert.deepEqual(actualEntries.map((entry) => entry.FTaxSubmitAmt), [189, 9, 18]);
+      assert.deepEqual(actualEntries.map((entry) => entry.FExpenseAmount), [210, -10, -20]);
+      assert.deepEqual(actualEntries.map((entry) => entry.FLOCNOTAXAMOUNT), [189, -9, -18]);
+      assert.deepEqual(actualEntries.map((entry) => entry.F_ora_Decimal_qtr), [189, -9, -18]);
+    }
+    for (mode of ['ignored', 'partial-both', 'rejected', 'transport-error', 'wrong-magnitude', 'wrong-gross', 'wrong-custom', 'missing-entry-id']) {
+      patches = 0;
+      await assert.rejects(saveKingdeeExpenseReimbursement(payload), (error) => {
+        assert.ok(['KINGDEE_SAVE_TARGET_MISMATCH', 'KINGDEE_SAVE_LINE_MISMATCH', 'KINGDEE_NETWORK_FAILED'].includes(error.code), error.code);
+        assert.equal(error.detail.savedResult.erpFid, '102');
+        const diagnostic = error.detail.untaxedDiagnostic;
+        const stage = { ignored: 'correction_readback', 'partial-both': 'correction_readback', rejected: 'correction_rejected',
+          'transport-error': 'correction_request', 'wrong-magnitude': 'initial_readback',
+          'wrong-gross': 'correction_precheck', 'wrong-custom': 'initial_readback',
+          'missing-entry-id': 'correction_precheck' }[mode];
+        assert.equal(diagnostic.stage, stage);
+        assert.equal(diagnostic.correctionAttempted, ['ignored', 'partial-both', 'rejected', 'transport-error'].includes(mode));
+        assert.ok(diagnostic.initialMismatches.length);
+        assert.match(error.message, mode === 'partial-both'
+          ? /第2行不含税金额：发送 -9，回读 9/
+          : /第2行(?:费用金额|不含税金额本位币|不含税金额)：发送 -9，回读/);
+        if (mode === 'rejected') {
+          assert.equal(diagnostic.response.success, false);
+          assert.match(error.message, /字段不允许更新/);
+        }
+        return true;
+      });
+      assert.equal(patches, ['ignored', 'partial-both', 'rejected', 'transport-error'].includes(mode) ? 1 : 0);
     }
   } finally {
     globalThis.fetch = previousFetch;

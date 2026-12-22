@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>分贝通金蝶费用报销单工作台</title>
-    <link rel="stylesheet" href="/styles.css?v=20261125-requester-layer" />
+    <link rel="stylesheet" href="/styles.css?v=20261222-missing-bills" />
   </head>
   <body>
     <main class="ledger-shell">
@@ -296,8 +296,8 @@
               <th data-column-key="employeeAccountName">账户名称</th>
               <th data-column-key="employeeBankAccount">银行账号</th>
               <th data-column-key="departmentAttributionAmount" class="amount" title="对应分贝通费用归属部门金额"><button class="sort-header" data-sort-field="departmentAttributionAmount" type="button">报销金额</button></th>
-              <th data-column-key="splitTaxAmount" class="amount" title="对应分贝通可抵扣税额"><button class="sort-header" data-sort-field="splitTaxAmount" type="button">税额</button></th>
-              <th data-column-key="splitExcludingTaxAmount" class="amount" title="对应分贝通未税金额"><button class="sort-header" data-sort-field="splitExcludingTaxAmount" type="button">不含税金额</button></th>
+              <th data-column-key="splitTaxAmount" class="amount" title="按分贝通原值显示；费用字段缺失时展示发票税额并标注来源，不分摊、不补算"><button class="sort-header" data-sort-field="splitTaxAmount" type="button">税额</button></th>
+              <th data-column-key="splitExcludingTaxAmount" class="amount" title="按分贝通原值显示；费用字段缺失时展示发票不含税金额并标注来源，不分摊、不补算"><button class="sort-header" data-sort-field="splitExcludingTaxAmount" type="button">不含税金额</button></th>
               <th data-column-key="expenseCategories">费用类型</th>
               <th data-column-key="businessLine">业务线</th>
               <th data-column-key="reason">事由</th>
@@ -431,7 +431,14 @@
         </details>
       </section>
     </main>
-    <script type="module" src="/app.js?v=20261125-requester-options"></script>
+    <section id="missingBillPanel" hidden aria-labelledby="missingBillTitle">
+      <header>
+        <strong id="missingBillTitle"></strong>
+        <button type="button" class="ledger-copy-missing-numbers" aria-live="polite">复制单号</button>
+      </header>
+      <textarea readonly aria-label="缺失金额的来源单号" wrap="off"></textarea>
+    </section>
+    <script type="module" src="/app.js?v=20261222-missing-bills"></script>
   </body>
 </html>
 

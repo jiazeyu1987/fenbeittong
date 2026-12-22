@@ -26,12 +26,22 @@
 | expense department (`FExpenseDeptEntryID`) | 费用归属部门名称 | 预订 / 下单 / 用餐人直属部门 |
 
 Online settlement details are kept as signed rows. Refunds remain negative and
-value-added service charges remain independent rows; neither may be merged into
-the original travel or dining line in the source data. Because Kingdee rejects a
-negative expense amount, an ERP payload combines a refund with the original ticket
-identified by Fenbeitong `root_ticket_id`; the resulting positive row is the net
-refund fee. `business line + source detail id` identifies the source row, while
-every row must satisfy `enterprise payment = tax + excluding tax`.
+value-added service charges remain independent rows; neither is merged into the
+original travel or dining line. All bills use ordinary expense reimbursement
+`FYBXD001_SYS` with `FIsNegtiv: false`, regardless of the bill total.
+`FLOCNOTAXAMOUNT` (不含税金额本位币) and `F_ora_Decimal_qtr` (不含税金额)
+follow each source row's 报销金额 sign. A zero-gross row preserves its source split.
+The full Save sends signed amounts. Kingdee displays `FTaxSubmitAmt` (费用金额)
+as a positive magnitude for refunds. Verification accepts that magnitude only
+when it matches the refund's net amount and checks both signed untaxed fields
+independently. Never patch 费用金额. Doing so can recalculate the gross amount,
+tax and bill total with positive signs. If the only discrepancies are exact sign
+reversals in the two untaxed fields, Save updates the affected fields on the same FID and entry
+IDs with entry filling disabled, then verifies all fields again. A changed
+magnitude, a missing entry ID or another mismatched field stops the correction.
+A partially applied correction remains pending verification.
+`business line + source detail id` identifies the source row, while every row
+must satisfy `enterprise payment = tax + excluding tax` in the source data.
 The ERP payload never substitutes missing dates, locations, purpose, tax, or
 excluding-tax values. Source-provided blank cells stay blank.
 
@@ -41,7 +51,17 @@ Save verification compares the application date and every submission date with t
 
 The offline CLI `node scripts/diagnose-source-dates.js --state <state.json> --bill <sourceBillNumber>` diagnoses the legacy date fields used by release `3a173f9` without contacting Kingdee or modifying the file.
 
+Untaxed amount verification failures include the detail row, expected/read-back amounts and correction stage in the workbench error message. `erpUntaxedDiagnostic` in the process record and operation log preserves the initial mismatches, whether a correction was attempted, the affected entry IDs and the correction response's error fields/messages. This distinguishes an ineligible mismatch, a rejected or interrupted correction, and a successful correction response followed by a failed read-back check. Diagnostics are collected on subsequent saves/updates; they do not reconstruct past requests. Successful verification clears pending diagnostics. No authentication headers or full request bodies are added to this diagnostic object.
+
 The workbench shows these dates as 终审日期 and 提交日期. `FProposerID`, `FRequestDeptID`, `FOrgID`, `FExpenseOrgId`, totals and `FEntity` fields receive the mapped values. Employee lookup must find the exact employee in the target organization before saving; a missing lookup never falls back to a raw source employee code. Kingdee's `FDocumentStatus` remains `Z` (draft) in the Save request. Local runs write the business line to `FEntity[].F_ora_Text_83g`. Production runs (`NODE_ENV=production`) write to `FEntity[].F_WSGV_Text_qtr`; this explicit production mapping is unchanged. Save verification reads the same field that was written. Missing source business-line values remain blank.
+
+The workbench displays returned amounts independently: a present zero, negative value or value that does not balance the reimbursement amount is retained. For offline rows, each expense custom amount has priority. If it is absent, the corresponding explicitly returned invoice amount is displayed and labeled 发票金额. Multiple invoices are summed only when all invoices return that amount; incomplete invoice values are never silently treated as zero. A partial-use invoice still displays its returned face amounts with the invoice label; no prorating or subtraction from gross is performed. This display fallback does not substitute invoice amounts into the ERP expense mapping. The workbench header tooltips describe the source, and the footer counts invoice-derived display rows.
+
+The workbench footer totals 报销金额, 税额 and 不含税金额 over all filtered detail rows, across pages, with refunds subtracted. Each column counts missing values independently. Known amounts are shown as 已知合计 with the number of missing rows. If every value is missing, the total is shown as — rather than zero. Missing values are never calculated from reimbursement amounts. The sum of displayed tax and untaxed columns can differ from reimbursement totals where source invoice face amounts differ from actual reimbursement amounts.
+
+Hover over or activate a missing count to see the affected source numbers for
+that column. The count represents rows. Copying the list places each distinct
+source number on a separate line, preserving leading zeros.
 
 Blank date, location and purpose cells stay empty. For legacy online order snapshots whose
 reference deductible/non-deductible fields are absent or incorrectly stored as `0/0`, the

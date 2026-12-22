@@ -290,6 +290,28 @@ body {
   font-weight: 700;
 }
 
+.ledger-total-incomplete {
+  display: block;
+  margin: 0 auto;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  color: #8a5600;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+}
+
+.ledger-amount-source {
+  display: block;
+  color: #637090;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+}
+
 .ledger-table .ledger-total-label {
   left: 0;
   min-width: 112px;
@@ -2703,6 +2725,58 @@ body {
   border-top-color: #a097d7;
   background: linear-gradient(90deg, #e9faf6, #eef6ff, #f6efff, #fff3f7) !important;
   color: #46527b;
+}
+
+.ledger-total-incomplete:hover,
+.ledger-total-incomplete[aria-expanded="true"] {
+  background: transparent;
+  color: #4338ca;
+  text-decoration: underline;
+}
+
+#missingBillPanel {
+  position: fixed;
+  z-index: 50;
+  width: min(308px, calc(100vw - 16px));
+  padding: 12px;
+  border: 1px solid #c9d2f5;
+  border-radius: 10px;
+  box-shadow: 0 6px 22px #25336b24;
+  background: #fff;
+  color: #303b78;
+  font-size: 13px;
+}
+
+#missingBillPanel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+#missingBillPanel textarea {
+  display: block;
+  min-height: 0;
+  max-height: 32vh;
+  resize: none;
+  padding: 6px 8px;
+  font: 13px/22px Consolas, monospace;
+  background: #f6f8ff;
+  color: #25335c;
+  border-color: #dce1f2;
+}
+
+.ledger-copy-missing-numbers {
+  padding: 4px 8px;
+  border: 0;
+  background: #eef2ff;
+  color: #4338ca;
+  font-size: 12px;
+}
+
+.ledger-copy-missing-numbers:hover {
+  background: #e0e7ff;
+  color: #312e81;
 }
 
 .page-button.active {

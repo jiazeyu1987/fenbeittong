@@ -298,6 +298,135 @@ test('finance toolbar controls each produce observable E2E effects', async () =>
   }
 });
 
+test('ledger totals include signed amounts across pages and identify missing tax splits', async () => {
+  const restoreEnv = forceMockExternalEnv();
+  resetRepository();
+  const { server, baseUrl } = await startTestServer();
+  let browser;
+  try {
+    browser = await launchTestBrowser();
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    const records = Array.from({ length: 25 }, (_, index) => ({
+      sourceId: `TOTAL-${index}`, sourceCode: `TOTAL-${index}`, sourceType: 'ONLINE_MONTHLY_BILL',
+      requesterName: '合计验证', departmentAttributionAmount: 110,
+      splitTaxAmount: 10, splitExcludingTaxAmount: 100, taxMappingComplete: true,
+      fixedJson: JSON.stringify({ data: { source_kind: 'ONLINE_MONTHLY_BILL' } })
+    }));
+    records.push({ ...records[0], sourceId: 'REFUND', sourceCode: 'REFUND',
+      departmentAttributionAmount: -55, splitTaxAmount: -5, splitExcludingTaxAmount: -50 });
+    records.push({ ...records[0], sourceId: 'MISSING', sourceCode: 'MISSING',
+      departmentAttributionAmount: 20, splitTaxAmount: null,
+      splitExcludingTaxAmount: null, taxMappingComplete: false });
+    records.push({ ...records[0], sourceId: 'NET-MISSING', sourceCode: 'NET-MISSING',
+      departmentAttributionAmount: 30, splitTaxAmount: 2,
+      splitExcludingTaxAmount: null, taxMappingComplete: false });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (value) => { window.copiedLedgerNumbers = value; } }
+      });
+    });
+    await page.route('**/synced-documents', (route) => route.fulfill({
+      json: { success: true, data: records }
+    }));
+    await page.goto(baseUrl);
+    await expectTotal(page, 'Total 28');
+    const total = (key) => page.locator(`#sourceQueueTotals td[data-column-key="${key}"]`);
+    assert.equal(await rowCount(page), 20);
+    assert.equal(await total('departmentAttributionAmount').innerText(), '2,745.00');
+    assert.match(await total('splitTaxAmount').innerText(), /^247\.00\s*已知合计 · 缺1条$/);
+    assert.match(await total('splitExcludingTaxAmount').innerText(), /^2,450\.00\s*已知合计 · 缺2条$/);
+    assert.match(await total('splitTaxAmount').locator('span').getAttribute('title'), /仅合计已取得的金额/);
+    const panel = page.locator('#missingBillPanel');
+    const list = panel.locator('textarea');
+    const missing = (key) => total(key).locator('.ledger-total-incomplete');
+    await missing('splitTaxAmount').hover();
+    assert.equal(await list.isVisible(), true);
+    assert.equal(await list.inputValue(), 'MISSING');
+    await missing('splitExcludingTaxAmount').hover();
+    assert.equal(await list.inputValue(), 'MISSING\nNET-MISSING');
+    await panel.locator('button').click();
+    assert.equal(await page.evaluate(() => window.copiedLedgerNumbers), 'MISSING\nNET-MISSING');
+    await page.keyboard.press('Escape');
+    assert.equal(await panel.isVisible(), false);
+    await page.click('#nextPageButton');
+    assert.equal(await rowCount(page), 8);
+    assert.match(await total('splitTaxAmount').innerText(), /^247\.00/);
+    await page.fill('#sourceSearchInput', 'TOTAL-');
+    await page.click('#queryLedgerButton');
+    await expectTotal(page, 'Total 25');
+    assert.equal(await total('splitTaxAmount').innerText(), '250.00');
+    assert.equal(await total('splitExcludingTaxAmount').innerText(), '2,500.00');
+    await page.fill('#sourceSearchInput', 'REFUND');
+    await page.click('#queryLedgerButton');
+    await expectTotal(page, 'Total 1 ·');
+    assert.equal(await total('splitTaxAmount').innerText(), '-5.00');
+    assert.equal(await total('splitExcludingTaxAmount').innerText(), '-50.00');
+    await page.fill('#sourceSearchInput', 'MISSING');
+    await page.click('#queryLedgerButton');
+    await expectTotal(page, 'Total 2 ·');
+    assert.match(await total('splitTaxAmount').innerText(), /^2\.00\s*已知合计 · 缺1条$/);
+    assert.match(await total('splitExcludingTaxAmount').innerText(), /^—\s*缺2条$/);
+    await missing('splitExcludingTaxAmount').hover();
+    assert.equal(await list.inputValue(), 'MISSING\nNET-MISSING');
+    await page.fill('#sourceSearchInput', 'NO-MATCH');
+    await page.click('#queryLedgerButton');
+    await expectTotal(page, 'Total 0 ·');
+    assert.equal(await total('splitTaxAmount').innerText(), '0.00');
+    assert.equal(await total('splitExcludingTaxAmount').innerText(), '0.00');
+
+    // Show returned invoice amounts even for partial use, preserve each fee
+    // field independently, and make the invoice source visible to the user.
+    const expenseRecord = (id, amount, customFields, invoices = []) => ({
+      sourceId: id, sourceCode: id, sourceType: 'OFFLINE_REIMBURSEMENT',
+      fixedJson: JSON.stringify({ data: { expenses: [{
+        id, total_amount: amount, cost_category: { code: 'OFFICE', name: '办公费' },
+        cost_custom_fields: customFields, invoices
+      }] } })
+    });
+    records.splice(0, records.length,
+      expenseRecord('FULL', 3500, [], [{ tax_amount: 198.11, exclude_tax_amount: 3301.89 }]),
+      expenseRecord('PARTIAL', 499, [], [{ total_amount: 540, used_amount: 499,
+        tax_amount: 30.57, exclude_tax_amount: 509.43 }]),
+      expenseRecord('TAX-ONLY', 20, [{ field_code: 'deductible_tax', detail: '0' }]),
+      expenseRecord('NO-INVOICE', 770, []),
+      expenseRecord('NEGATIVE', -10, [{ field_code: 'deductible_tax', detail: '-1.1' },
+        { field_code: 'untaxed_amount', detail: '-8.9' }]),
+      expenseRecord('INDEPENDENT', 100, [{ field_code: 'deductible_tax', detail: '0' }],
+        [{ tax_amount: 10, exclude_tax_amount: 90 }])
+    );
+    await page.goto(baseUrl);
+    await expectTotal(page, 'Total 6 ·');
+    const row = (id) => page.locator('#sourceQueueBody tr').filter({ has: page.locator(`input[data-source-id="${id}"]`) });
+    const cell = (id, key) => row(id).locator(`[data-column-key="${key}"]`);
+    assert.match(await cell('PARTIAL', 'splitTaxAmount').innerText(), /^30\.57\s*发票金额$/);
+    assert.match(await cell('PARTIAL', 'splitExcludingTaxAmount').innerText(), /^509\.43\s*发票金额$/);
+    assert.equal(await cell('TAX-ONLY', 'splitTaxAmount').innerText(), '0.00');
+    assert.equal(await cell('TAX-ONLY', 'splitExcludingTaxAmount').innerText(), '');
+    assert.equal(await cell('NO-INVOICE', 'splitTaxAmount').innerText(), '');
+    assert.equal(await cell('NEGATIVE', 'splitTaxAmount').innerText(), '-1.10');
+    assert.equal(await cell('NEGATIVE', 'splitExcludingTaxAmount').innerText(), '-8.90');
+    assert.equal(await cell('INDEPENDENT', 'splitTaxAmount').innerText(), '0.00');
+    assert.match(await cell('INDEPENDENT', 'splitExcludingTaxAmount').innerText(), /^90\.00\s*发票金额$/);
+    assert.match(await total('splitTaxAmount').innerText(), /^227\.58\s*已知合计 · 缺1条\s*含发票金额2条$/);
+    assert.match(await total('splitExcludingTaxAmount').innerText(), /^3,892\.42\s*已知合计 · 缺2条\s*含发票金额3条$/);
+    await missing('splitExcludingTaxAmount').hover();
+    assert.equal(await list.inputValue(), 'NO-INVOICE\nTAX-ONLY');
+    await page.fill('#sourceSearchInput', 'TAX-ONLY');
+    await page.click('#queryLedgerButton');
+    await expectTotal(page, 'Total 1 ·');
+    assert.equal(await panel.isVisible(), false);
+    assert.equal(await missing('splitTaxAmount').count(), 0);
+    await missing('splitExcludingTaxAmount').hover();
+    assert.equal(await list.inputValue(), 'TAX-ONLY');
+  } finally {
+    if (browser) await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+    restoreEnv();
+  }
+});
+
 test('workbench shows saved dates pending verification and retries the same ERP FID', async () => {
   const restoreEnv = forceMockExternalEnv();
   const diagnostic = { dropSubmissionDate: true, saveIds: [] };
