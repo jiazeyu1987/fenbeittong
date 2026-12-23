@@ -159,5 +159,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data)
     }),
-  listLogs: (limit = 50) => request(`/api/operations/logs?limit=${encodeURIComponent(limit)}`)
+  listLogs: (limit = 50) => request(`/api/operations/logs?limit=${encodeURIComponent(limit)}`),
+  logHistory: (params) => request('/api/operations/logs?' + new URLSearchParams({ ...params, view: 'history', limit: 200 }))
 };

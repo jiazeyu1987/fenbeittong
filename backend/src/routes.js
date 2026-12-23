@@ -20,6 +20,7 @@ import {
   getIntegrationSettings,
   listFenbeitongRequesterCatalog,
   listOperationLogs,
+  queryOperationHistory,
   listProcessRecords,
   listSyncedDocuments,
   saveConfig,
@@ -164,6 +165,10 @@ export async function handleApi(request, response, { standalone = false } = {}) 
       return sendJson(response, 200, { success: true, data: processRecordResponse(record) });
     }
     if (request.method === 'GET' && url.pathname === '/api/operations/logs') {
+      if (url.searchParams.get('view') === 'history') {
+        response.setHeader('Cache-Control', 'no-store');
+        return sendJson(response, 200, { success: true, data: queryOperationHistory(url.searchParams) });
+      }
       const requestedLimit = Number(url.searchParams.get('limit') || 50);
       const limit = Number.isFinite(requestedLimit)
         ? Math.min(200, Math.max(1, Math.trunc(requestedLimit)))

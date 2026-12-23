@@ -29,14 +29,20 @@ Online settlement details are kept as signed rows. Refunds remain negative and
 value-added service charges remain independent rows; neither is merged into the
 original travel or dining line. All bills use ordinary expense reimbursement
 `FYBXD001_SYS` with `FIsNegtiv: false`, regardless of the bill total.
-`FLOCNOTAXAMOUNT` (不含税金额本位币) and `F_ora_Decimal_qtr` (不含税金额)
+`FLOCNOTAXAMOUNT` (不含税金额本位币) and the account's custom 不含税金额 field, when present,
 follow each source row's 报销金额 sign. A zero-gross row preserves its source split.
+The same `QueryBusinessInfo` response used for 提交日期 identifies the writable
+amount field named 不含税金额 in `FEntity`. Save uses its Key and View uses its
+PropertyName. `F_ora_Decimal_qtr` belongs to the local template. If metadata
+contains only the two standard amount fields `FTaxSubmitAmt` and `FLOCNOTAXAMOUNT`
+and no custom net column, both standard fields are still verified. Ambiguous
+or locked mappings stop Save. A missing mapped value in View remains pending.
 The full Save sends signed amounts. Kingdee displays `FTaxSubmitAmt` (费用金额)
 as a positive magnitude for refunds. Verification accepts that magnitude only
-when it matches the refund's net amount and checks both signed untaxed fields
+when it matches the refund's net amount and checks all mapped signed untaxed fields
 independently. Never patch 费用金额. Doing so can recalculate the gross amount,
 tax and bill total with positive signs. If the only discrepancies are exact sign
-reversals in the two untaxed fields, Save updates the affected fields on the same FID and entry
+reversals in the untaxed fields, Save updates the affected fields on the same FID and entry
 IDs with entry filling disabled, then verifies all fields again. A changed
 magnitude, a missing entry ID or another mismatched field stops the correction.
 A partially applied correction remains pending verification.

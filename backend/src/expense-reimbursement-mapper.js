@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { parseFenbeitongDetail } from './fenbeitong-detail.js';
 import { getKingdeeBusinessLineField } from './config.js';
 import { applySubmissionDateField } from './kingdee-submission-date.js';
+import { applyUntaxedAmountField, LOCAL_UNTAXED_FIELD } from './kingdee-untaxed-amount.js';
 
 const KINGDEE_EXPENSE_ITEM_NUMBERS = Object.freeze({
   TRAVEL: 'CI011',
@@ -246,6 +247,7 @@ export function buildExpenseReimbursementPreview(input) {
     }
   };
   if (input.submissionDateField) payload = applySubmissionDateField(payload, input.submissionDateField);
+  payload = applyUntaxedAmountField(payload, input.untaxedAmountField);
   const receiptInvoices = document.expenses.flatMap((expense) => expense.invoices || [])
     .filter((invoice) => invoice.number || invoice.code || invoice.typeName
       || invoice.issuedDate || invoice.sellerName || invoice.buyerName)
@@ -300,6 +302,7 @@ export function buildExpenseReimbursementPreview(input) {
   return {
     sourceId: document.reimbursementId,
     submissionDateField: input.submissionDateField || null,
+    untaxedAmountField: input.untaxedAmountField,
     sourceIds: Array.isArray(input.sourceIds) && input.sourceIds.length > 0
       ? [...new Set(input.sourceIds.map((value) => String(value).trim()).filter(Boolean))]
       : [document.reimbursementId],
@@ -410,9 +413,7 @@ function buildExpenseEntry({ config, document, documentDate, departmentNumber, c
         FTaxAmt: taxAmount,
         FLOCNOTAXAMOUNT: signedExcludingTaxAmount,
         FLOCTAXAMOUNT: taxAmount,
-        // The customer's visible grid uses this custom field for the
-        // Fenbeitong untaxed amount.
-        F_ora_Decimal_qtr: signedExcludingTaxAmount
+        [LOCAL_UNTAXED_FIELD.key]: signedExcludingTaxAmount
       }
     : {};
   return {

@@ -117,11 +117,12 @@ test('dedicated audit log page supports searchable filters', () => {
   const app = readFileSync('frontend/src/logs.js', 'utf8');
   for (const id of [
     'logQueryInput', 'logStatusSelect', 'logActionSelect', 'logStartDate', 'logEndDate',
-    'queryLogsButton', 'resetLogsButton', 'refreshLogCenterButton', 'logQuerySummary', 'logTableBody'
+    'queryLogsButton', 'resetLogsButton', 'refreshLogCenterButton', 'logQuerySummary', 'logTableBody',
+    'previousLogs', 'nextLogs', 'exportLogHtml', 'exportLogJson'
   ]) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
-  assert.match(app, /api\.listLogs\(200\)/);
+  assert.match(app, /api\.logHistory\(/);
   assert.match(app, /JSON\.stringify\(log\.detail/);
   assert.match(app, /startDate\.value/);
   assert.match(app, /endDate\.value/);

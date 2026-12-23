@@ -3,6 +3,7 @@ import { AppError, dependencyError } from '../errors.js';
 import { normalizePaymentTimestamp } from '../payment-timestamp.js';
 import { getKingdeeAccountSelection, getKingdeeAcctIdSelection } from '../repository.js';
 import { applySubmissionDateField, resolveSubmissionDateField, sourceDateMismatches } from '../kingdee-submission-date.js';
+import { applyUntaxedAmountField, LOCAL_UNTAXED_FIELD, resolveUntaxedAmountField } from '../kingdee-untaxed-amount.js';
 
 const EXPENSE_REIMBURSEMENT_FORM_ID = 'ER_ExpReimbursement';
 const EMPLOYEE_FORM_ID = 'BD_Empinfo';
@@ -18,22 +19,22 @@ const departmentNumberCache = new Map();
 const otherContactUnitCache = new Map();
 const receiptCreations = new Map();
 const receiptTypeCache = new Map();
-const submissionDateFieldCache = new Map();
+const reimbursementFieldCache = new Map();
 const EMPLOYEE_CACHE_TTL_MS = 10 * 60 * 1000;
 
 export function clearKingdeeEmployeeNumberCacheForTest() {
   employeeNumberCache.clear();
   employeeBankCache.clear();
-  submissionDateFieldCache.clear();
+  reimbursementFieldCache.clear();
 }
 
-export async function getKingdeeSubmissionDateField(options = {}) {
+export async function getKingdeeReimbursementFields(options = {}) {
   const accountKey = options.accountKey || getKingdeeAccountSelection();
   const acctIdKey = options.acctIdKey || getKingdeeAcctIdSelection();
   const config = getEffectiveKingdeeConfig(accountKey, acctIdKey);
   validateKingdeeConfig(accountKey, acctIdKey);
   const cacheKey = JSON.stringify([config.baseUrl, config.acctId, config.username, options.orgNumber || '886']);
-  const cached = submissionDateFieldCache.get(cacheKey);
+  const cached = reimbursementFieldCache.get(cacheKey);
   if (cached?.expiresAt > Date.now()) return cached.promise;
   const promise = (async () => {
     const authSession = await switchKingdeeOrganization(config, await loginKingdee(config), String(options.orgNumber || '886'));
@@ -42,13 +43,17 @@ export async function getKingdeeSubmissionDateField(options = {}) {
       data: JSON.stringify({ FormId: EXPENSE_REIMBURSEMENT_FORM_ID })
     }, authSession);
     if (!response.ok) throw dependencyError('KINGDEE_SUBMISSION_DATE_METADATA_FAILED', '目标金蝶账套提交日期字段查询失败，已停止保存。');
-    return resolveSubmissionDateField(await response.json());
+    const body = await response.json();
+    return {
+      submissionDateField: resolveSubmissionDateField(body),
+      untaxedAmountField: resolveUntaxedAmountField(body)
+    };
   })();
-  submissionDateFieldCache.set(cacheKey, { promise, expiresAt: Date.now() + EMPLOYEE_CACHE_TTL_MS });
+  reimbursementFieldCache.set(cacheKey, { promise, expiresAt: Date.now() + EMPLOYEE_CACHE_TTL_MS });
   try {
     return await promise;
   } catch (error) {
-    if (submissionDateFieldCache.get(cacheKey)?.promise === promise) submissionDateFieldCache.delete(cacheKey);
+    if (reimbursementFieldCache.get(cacheKey)?.promise === promise) reimbursementFieldCache.delete(cacheKey);
     throw error;
   }
 }
@@ -719,11 +724,18 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
     await loginKingdee(config),
     accountOrgNumber
   );
-  const submissionDateField = options.submissionDateField || (
-    payload?.Model?.F_ora_Date_83g || payload?.Model?.FEntity?.some((entry) => Object.hasOwn(entry, 'F_ora_Date_83g'))
-      ? await getKingdeeSubmissionDateField({ accountKey, acctIdKey, orgNumber: accountOrgNumber }) : null
-  );
+  const hasEntryField = (key) => payload.Model.FEntity?.some((entry) => Object.hasOwn(entry, key));
+  const needsDate = !options.submissionDateField && (payload.Model.F_ora_Date_83g || hasEntryField('F_ora_Date_83g'));
+  const needsAmount = options.untaxedAmountField === undefined && hasEntryField(LOCAL_UNTAXED_FIELD.key);
+  const { submissionDateField, untaxedAmountField = LOCAL_UNTAXED_FIELD } = needsDate || needsAmount
+    ? await getKingdeeReimbursementFields({ accountKey, acctIdKey, orgNumber: accountOrgNumber }) : options;
   let activePayload = submissionDateField ? applySubmissionDateField(payload, submissionDateField) : payload;
+  activePayload = applyUntaxedAmountField(activePayload, untaxedAmountField);
+  const amountFields = [
+    { key: 'FTaxSubmitAmt', property: 'TaxSubmitAmt', label: '费用金额' },
+    { key: 'FLOCNOTAXAMOUNT', property: 'LOCNOTAXAMOUNT', label: '不含税金额本位币' }
+  ];
+  if (untaxedAmountField) amountFields.push({ ...untaxedAmountField, label: '不含税金额' });
   payload = activePayload;
   let existingBillBeforeOverwrite = null;
   let existingView;
@@ -751,7 +763,7 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
         throw dependencyError('KINGDEE_EXISTING_BILL_CHANGED', `金蝶原单 ${requestedBillNumber} 的单号已发生变化，请重新核对。`);
       }
       if (locked) await verifyLockedReceiptLinks(config, authSession, existingView, receipts);
-      if (matchesExistingExpenseReimbursement(activePayload, existingView, submissionDateField)
+      if (matchesExistingExpenseReimbursement(activePayload, existingView, submissionDateField, amountFields)
         && receipts.every((receipt) => receipt.id && linkedReceiptIds(existingView).has(receipt.id))) {
         return recoveredExpenseReimbursement(existingView, existingFid, requestedBillNumber, receiptWarnings);
       }
@@ -816,7 +828,7 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
       }
       await verifyLockedReceiptLinks(config, authSession, existingView, receipts);
       if (options.receiptOnly) validateExpensePaymentBankFields(activePayload, existingView);
-      if (options.receiptOnly || matchesExistingExpenseReimbursement(activePayload, existingView, submissionDateField)) {
+      if (options.receiptOnly || matchesExistingExpenseReimbursement(activePayload, existingView, submissionDateField, amountFields)) {
         return recoveredExpenseReimbursement(existingView, targetFid, requestedBillNumber, receiptWarnings);
       }
       throw dependencyError(
@@ -863,7 +875,7 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
     const existingFid = Number(activePayload?.Model?.FID);
     if (positiveId(existingFid)) {
       const existingView = await viewSavedExpenseReimbursement(config, authSession, existingFid);
-      if (matchesExistingExpenseReimbursement(activePayload, existingView, submissionDateField)
+      if (matchesExistingExpenseReimbursement(activePayload, existingView, submissionDateField, amountFields)
         && receipts.every((receipt) => linkedReceiptIds(existingView).has(receipt.id))) {
         const existingModel = existingView.Result.Result;
         return {
@@ -974,18 +986,20 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
       );
     }
     try {
-      validateSavedExpenseReimbursementTarget(activePayload, viewBody);
+      validateSavedExpenseReimbursementTarget(activePayload, viewBody, amountFields);
     } catch (error) {
-      if (error.detail?.mismatches?.some((item) => /FEntity\[\d+\]\.(FTaxSubmitAmt|FLOCNOTAXAMOUNT|F_ora_Decimal_qtr)$/.test(item.field))) {
+      if (error.detail?.untaxedMismatch) {
         untaxedDiagnostic = {
+          untaxedAmountField,
           stage: 'initial_readback',
           correctionAttempted: false,
           initialMismatches: structuredClone(error.detail.mismatches)
         };
       }
-      if (isUntaxedSignMismatch(error)) {
+      if (isUntaxedSignMismatch(error, untaxedAmountField)) {
         try {
-          viewBody = await correctUntaxedSigns(config, authSession, activePayload, viewBody, error, untaxedDiagnostic, identifiers.erpFid);
+          viewBody = await correctUntaxedSigns(config, authSession, activePayload, viewBody, error,
+            untaxedDiagnostic, identifiers.erpFid, amountFields);
         } catch (correctionError) {
           // Keep the verified saved ID and pending state even if the correction
           // request or its subsequent View fails at the network layer.
@@ -996,7 +1010,7 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
           throw correctionError;
         }
         untaxedDiagnostic.stage = 'correction_readback';
-        validateSavedExpenseReimbursementTarget(activePayload, viewBody);
+        validateSavedExpenseReimbursementTarget(activePayload, viewBody, amountFields);
         correctedLocalUntaxedAmounts = true;
       } else {
         if (error?.code !== 'KINGDEE_SAVE_LINE_MISMATCH'
@@ -1050,11 +1064,13 @@ export async function saveKingdeeExpenseReimbursement(payload, options = {}) {
   };
 }
 
-function isUntaxedSignMismatch(error) {
+function isUntaxedSignMismatch(error, untaxedAmountField) {
   const mismatches = error?.detail?.mismatches;
   return error?.code === 'KINGDEE_SAVE_TARGET_MISMATCH'
     && Array.isArray(mismatches) && mismatches.length > 0
-    && mismatches.every((item) => /^FEntity\[\d+\]\.(FLOCNOTAXAMOUNT|F_ora_Decimal_qtr)$/.test(item.field)
+    && error.detail.untaxedMismatch
+    && mismatches.every((item) => item.key === 'FLOCNOTAXAMOUNT' || item.key === untaxedAmountField?.key)
+    && mismatches.every((item) => item.actual != null
       && Number(item.expected) !== 0 && sameMoney(item.actual, -Number(item.expected)));
 }
 
@@ -1068,17 +1084,16 @@ function describeUntaxedFailure(error, diagnostic) {
     correction_view: '二次修正返回成功，但再次读取单据失败',
     correction_readback: '二次修正返回成功，但再次校验未通过'
   };
-  const fields = { FTaxSubmitAmt: '费用金额', FLOCNOTAXAMOUNT: '不含税金额本位币', F_ora_Decimal_qtr: '不含税金额' };
   const mismatches = error.detail?.mismatches || diagnostic.initialMismatches;
   const examples = mismatches.slice(0, 3).map((item) => {
-    const match = /^FEntity\[(\d+)\]\.(\w+)$/.exec(item.field);
-    return `${match ? `第${Number(match[1]) + 1}行${fields[match[2]] || match[2]}` : item.field}：发送 ${item.expected ?? '空'}，回读 ${item.actual ?? '空'}`;
+    const name = item.label ? `第${item.index + 1}行${item.label}` : item.field;
+    return `${name}：发送 ${item.expected ?? '空'}，回读 ${item.actual ?? '空'}`;
   }).join('；');
   const errors = diagnostic.response?.errors?.map((item) => item.message).filter(Boolean).join('；');
   return `金蝶单据已保存，${stages[diagnostic.stage]}。${examples}${mismatches.length > 3 ? `；共${mismatches.length}项差异` : ''}${errors ? `。金蝶返回：${errors}` : ''}。请更新原单，不要重复新建。`;
 }
 
-async function correctUntaxedSigns(config, authSession, payload, view, mismatchError, diagnostic, savedFid) {
+async function correctUntaxedSigns(config, authSession, payload, view, mismatchError, diagnostic, savedFid, amountFields) {
   diagnostic.stage = 'correction_precheck';
   const model = view.Result.Result;
   const fid = Number(model.Id || model.FID);
@@ -1089,17 +1104,13 @@ async function correctUntaxedSigns(config, authSession, payload, view, mismatchE
   const comparison = structuredClone(view);
   const comparisonEntries = comparison.Result.Result.ER_ExpenseReimbEntry || comparison.Result.Result.FEntity;
   for (const item of mismatchError.detail.mismatches) {
-    const [, index, field] = item.field.match(/^FEntity\[(\d+)\]\.(\w+)$/);
-    const entry = comparisonEntries[Number(index)];
-    const property = field === 'FLOCNOTAXAMOUNT' && entry.LOCNOTAXAMOUNT != null ? 'LOCNOTAXAMOUNT' : field;
-    entry[property] = item.expected;
+    comparisonEntries[item.index][item.property] = item.expected;
   }
-  validateSavedExpenseReimbursementTarget(payload, comparison);
+  validateSavedExpenseReimbursementTarget(payload, comparison, amountFields);
   const changedByIndex = new Map();
   const changedFields = new Set();
   for (const item of mismatchError.detail.mismatches) {
-    const [, indexText, field] = item.field.match(/^FEntity\[(\d+)\]\.(\w+)$/);
-    const index = Number(indexText);
+    const { index, key: field } = item;
     const entryId = Number(entries[index]?.Id || entries[index]?.FEntryID);
     if (!positiveId(entryId)) throw mismatchError;
     if (!changedByIndex.has(index)) changedByIndex.set(index, { FEntryID: entryId });
@@ -1680,7 +1691,7 @@ function networkControlConflictError(payload, status) {
   );
 }
 
-function matchesExistingExpenseReimbursement(payload, viewBody, submissionDateField) {
+function matchesExistingExpenseReimbursement(payload, viewBody, submissionDateField, amountFields) {
   if (sourceDateMismatches(payload, viewBody, submissionDateField).length) return false;
   const expectedModel = payload?.Model || {};
   const actualModel = viewBody?.Result?.Result || {};
@@ -1710,7 +1721,7 @@ function matchesExistingExpenseReimbursement(payload, viewBody, submissionDateFi
   const actualEntries = Array.isArray(actualModel.ER_ExpenseReimbEntry)
     ? actualModel.ER_ExpenseReimbEntry
     : Array.isArray(actualModel.FEntity) ? actualModel.FEntity : [];
-  return matchesExpenseReimbursementEntries(expectedEntries, actualEntries);
+  return matchesExpenseReimbursementEntries(expectedEntries, actualEntries, amountFields);
 }
 
 function paymentBankMismatches(expected, actual) {
@@ -1748,19 +1759,19 @@ export function validateExpensePaymentBankFields(payload, viewBody) {
   }
 }
 
-function matchesExpenseAmountField(expected, actual, field, property) {
-  if (!Object.hasOwn(expected, field)) return true;
-  const value = actual?.[property] ?? actual?.[field];
-  if (sameMoney(value, expected[field])) return true;
+function matchesExpenseAmountField(expected, actual, { key, property }, amountFields) {
+  if (!Object.hasOwn(expected, key)) return true;
+  const value = actual?.[property] ?? actual?.[key];
+  if (value == null || String(value).trim() === '') return false;
+  if (sameMoney(value, expected[key])) return true;
   // Kingdee stores 费用金额 as a magnitude on refunds. Allow this only for
-  // that field, with a signed refund and both independently verified net fields.
-  return field === 'FTaxSubmitAmt' && expected.FExpenseAmount < 0 && expected.FTaxSubmitAmt < 0
-    && sameMoney(expected.FLOCNOTAXAMOUNT, expected.FTaxSubmitAmt)
-    && sameMoney(expected.F_ora_Decimal_qtr, expected.FTaxSubmitAmt)
+  // that field, with a signed refund and independently verified net fields.
+  return key === 'FTaxSubmitAmt' && expected.FExpenseAmount < 0 && expected.FTaxSubmitAmt < 0
+    && amountFields.every((field) => sameMoney(expected[field.key], expected.FTaxSubmitAmt))
     && sameMoney(value, -expected.FTaxSubmitAmt);
 }
 
-function matchesExpenseReimbursementEntries(expectedEntries, actualEntries) {
+function matchesExpenseReimbursementEntries(expectedEntries, actualEntries, amountFields) {
   if (actualEntries.length !== expectedEntries.length) return false;
   return expectedEntries.every((expected, index) => {
     const actual = actualEntries[index] || {};
@@ -1770,9 +1781,7 @@ function matchesExpenseReimbursementEntries(expectedEntries, actualEntries) {
         !Number.isFinite(Number(expected.FTaxAmt))
         || sameMoney(actual.TaxAmt ?? actual.FTaxAmt, expected.FTaxAmt)
       )
-      && matchesExpenseAmountField(expected, actual, 'FTaxSubmitAmt', 'TaxSubmitAmt')
-      && (!Object.hasOwn(expected, 'FLOCNOTAXAMOUNT')
-        || sameMoney(actual.LOCNOTAXAMOUNT ?? actual.FLOCNOTAXAMOUNT, expected.FLOCNOTAXAMOUNT))
+      && amountFields.every((field) => matchesExpenseAmountField(expected, actual, field, amountFields))
       && sameMoney(actual.ExpSubmitAmount ?? actual.FExpSubmitAmount, expected.FExpSubmitAmount)
       && (
         !Number.isFinite(Number(expected.FReimbNotPayAmount))
@@ -1785,10 +1794,6 @@ function matchesExpenseReimbursementEntries(expectedEntries, actualEntries) {
       && sameText(actual.F_PAEZ_Text, expected.F_PAEZ_Text)
       && sameText(actual.F_ora_Text, expected.F_ora_Text)
       && sameText(actual.F_PAEZ_Text1, expected.F_PAEZ_Text1)
-      && (
-        !Number.isFinite(Number(expected.F_ora_Decimal_qtr))
-        || sameMoney(actual.F_ora_Decimal_qtr, expected.F_ora_Decimal_qtr)
-      )
       && sameText(actual.Remark ?? actual.FRemark, expected.FRemark)
       && (!referenceNumber(expected.FExpenseDeptEntryID)
         || referenceNumber(actual.ExpenseDeptEntryID || actual.FExpenseDeptEntryID)
@@ -1826,7 +1831,7 @@ function positiveId(value) {
   return Number.isSafeInteger(number) && number > 0;
 }
 
-function validateSavedExpenseReimbursementTarget(payload, viewBody) {
+function validateSavedExpenseReimbursementTarget(payload, viewBody, amountFields) {
   const expected = {
     orgNumber: referenceNumber(payload?.Model?.FOrgID),
     employeeNumber: referenceNumber(payload?.Model?.FProposerID),
@@ -1896,22 +1901,22 @@ function validateSavedExpenseReimbursementTarget(payload, viewBody) {
     ? viewModel.ER_ExpenseReimbEntry
     : Array.isArray(viewModel.FEntity) ? viewModel.FEntity : [];
   const untaxedMismatches = expectedEntries.flatMap((entry, index) => (
-    [['FTaxSubmitAmt', 'TaxSubmitAmt'], ['FLOCNOTAXAMOUNT', 'LOCNOTAXAMOUNT'], ['F_ora_Decimal_qtr', 'F_ora_Decimal_qtr']]
-      .filter(([field, property]) => !matchesExpenseAmountField(entry, viewEntries[index], field, property))
-      .map(([field, property]) => ({
-        field: `FEntity[${index}].${field}`,
-        expected: entry[field],
-        actual: viewEntries[index]?.[property] ?? viewEntries[index]?.[field]
+    amountFields
+      .filter((field) => !matchesExpenseAmountField(entry, viewEntries[index], field, amountFields))
+      .map(({ key, property, label }) => ({
+        field: `FEntity[${index}].${key}`, key, property, label, index,
+        expected: entry[key],
+        actual: viewEntries[index]?.[property] ?? viewEntries[index]?.[key] ?? null
       }))
   ));
   if (untaxedMismatches.length) {
     throw dependencyError('KINGDEE_SAVE_TARGET_MISMATCH',
       '金蝶单据已保存，但费用金额或不含税金额回读不一致，请核对原单后重试。',
-      { mismatches: untaxedMismatches });
+      { untaxedMismatch: true, mismatches: untaxedMismatches });
   }
   if (
     expectedEntries.length > 0
-    && !matchesExpenseReimbursementEntries(expectedEntries, viewEntries)
+    && !matchesExpenseReimbursementEntries(expectedEntries, viewEntries, amountFields)
   ) {
     throw dependencyError(
       'KINGDEE_SAVE_LINE_MISMATCH',

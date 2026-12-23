@@ -4,7 +4,7 @@ import {
   findKingdeeEmployeeNumberByName,
   findKingdeeOtherContactUnitByName,
   getKingdeeEmployeeBankDetails,
-  getKingdeeSubmissionDateField,
+  getKingdeeReimbursementFields,
   queryKingdeeExpenseReimbursementHeaders,
   resolveKingdeeExpenseReimbursementFid,
   saveKingdeeExpenseReimbursement,
@@ -251,6 +251,7 @@ async function saveExpenseReimbursementToErpUnlocked(input, resolvedInput) {
         acctIdKey: kingdeeAcctIdKey,
         receiptInvoices: preview.receiptInvoices,
         submissionDateField: preview.submissionDateField,
+        untaxedAmountField: preview.untaxedAmountField,
         requiredExistingFid: currentFids[0],
         allowExistingBillOverwrite: Boolean(input.forceRetry)
       });
@@ -353,6 +354,7 @@ async function saveExpenseReimbursementToErpUnlocked(input, resolvedInput) {
       acctIdKey: kingdeeAcctIdKey,
       receiptInvoices: preview.receiptInvoices,
       submissionDateField: preview.submissionDateField,
+      untaxedAmountField: preview.untaxedAmountField,
       receiptOnly,
       // A previous ERP save can succeed before the local process record is
       // persisted (for example, when the local state file is temporarily
@@ -872,7 +874,7 @@ async function buildPreviewWithResolvedEmployee(input) {
       orgNumber: input.config?.expenseReimbursementOrgNumber || '886'
     });
     if (employeeNumber) {
-      const submissionDateField = await getKingdeeSubmissionDateField({
+      const formFields = await getKingdeeReimbursementFields({
         accountKey: input.kingdeeAccountKey, acctIdKey: input.kingdeeAcctIdKey, orgNumber
       });
       const employeeBankDetails = await getKingdeeEmployeeBankDetails(employeeNumber, {
@@ -883,7 +885,7 @@ async function buildPreviewWithResolvedEmployee(input) {
       return buildExpenseReimbursementPreview({
         ...input,
         onlineContactUnit,
-        submissionDateField,
+        ...formFields,
         employeeBankDetails,
         config: {
           ...(input.config || {}),

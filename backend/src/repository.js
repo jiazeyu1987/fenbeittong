@@ -18,6 +18,7 @@ import {
   sanitizeKingdeeAcctId
 } from './config.js';
 import { listFenbeitongTenants } from './tenant-store.js';
+import { archiveOperations, queryHistory, resetOperationHistory } from './operation-history.js';
 import { parseFenbeitongDetail } from './fenbeitong-detail.js';
 import { applyReimbursementMappingDefaults } from './mock-template.js';
 
@@ -1028,8 +1029,25 @@ function appendOperation(state, action, status, detail = {}) {
     createdAt: now()
   };
   state.operationLogs.unshift(entry);
-  state.operationLogs = state.operationLogs.slice(0, 200);
   return entry;
+}
+
+// The atomic state write doubles as a recovery queue. Never evict unarchived
+// entries, even when one payment batch produces more than 200 records.
+const lastArchived = new WeakMap();
+function flushOperationHistory(state) {
+  const entries = state.operationLogs;
+  if (!entries.length || lastArchived.get(state) === entries[0].id) return;
+  const previous = entries.findIndex((entry) => entry.id === lastArchived.get(state));
+  const pending = entries.slice(0, previous < 0 ? entries.length : previous).reverse();
+  archiveOperations(dirname(getStateFile()), pending.map((entry) => ({ ...entry, detail: sanitizeDetail(entry.detail) })));
+  lastArchived.set(state, entries[0].id);
+  state.operationLogs = entries.slice(0, 200);
+}
+
+export function queryOperationHistory(params) {
+  flushOperationHistory(loadState());
+  return queryHistory(dirname(getStateFile()), params);
 }
 
 export function clearStateCacheForTest() {
@@ -1066,6 +1084,8 @@ export function getDashboardSummary() {
 export function resetRepository() {
   stateCache = defaultState();
   const file = getStateFile();
+  mkdirSync(dirname(file), { recursive: true });
+  resetOperationHistory(dirname(file));
   if (existsSync(file)) {
     rmSync(file, { force: true });
   }
@@ -1097,6 +1117,12 @@ function persistState(state) {
   try {
     writeFileSync(temporaryFile, JSON.stringify(state, null, 2), 'utf8');
     renameStateFileWithRetry(temporaryFile, file);
+    try {
+      flushOperationHistory(state);
+    } catch (error) {
+      // A failed archive must not turn a completed ERP save into a retry.
+      console.error('日志归档失败，已在业务状态中保留待重试记录', error.message);
+    }
   } finally {
     if (existsSync(temporaryFile)) {
       rmSync(temporaryFile, { force: true });
@@ -1273,7 +1299,7 @@ function sanitizeDetail(value) {
   }
   const safe = {};
   for (const [key, item] of Object.entries(value)) {
-    if (/token|password|secret|authorization|authHeaderValue/i.test(key)) {
+    if (/token|password|secret|authorization|authHeaderValue|cookie|sessionId|assistantSession|appKey|apiKey|bankAccount/i.test(key)) {
       safe[key] = '[REDACTED]';
     } else {
       safe[key] = sanitizeDetail(item);

@@ -30,7 +30,9 @@ test('real save adapts submission fields per target account and retains FID on f
       return reply({ Result: { ResponseStatus: { IsSuccess: true }, NeedReturnData: { Entrys: [{
         Key: entity, Fields: behavior === 'missing-metadata' ? [] : [{ Key: key, PropertyName: 'SubmissionDate',
           FieldType: 61, Name: [{ Key: 2052, Value: '提交日期' }] }]
-      }] } } });
+      }, { Key: 'FEntity', Fields: [
+        { Key: 'F_ora_Decimal_qtr', PropertyName: 'F_ora_Decimal_qtr', FieldType: 106, Name: '不含税金额' }
+      ] }] } } });
     }
     if (path.includes('ExecuteBillQuery')) return reply([]);
     if (path.includes('DynamicFormService.Save')) {

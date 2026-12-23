@@ -248,6 +248,8 @@ function stubKingdeeFetch() {
         NeedReturnData: { Entrys: [{ Key: 'FEntity', Fields: [{
           Key: 'F_ora_Date_83g', PropertyName: 'F_ora_Date_83g', FieldType: 61,
           Name: [{ Key: 2052, Value: '提交日期' }]
+        }, {
+          Key: 'F_ora_Decimal_qtr', PropertyName: 'F_ora_Decimal_qtr', FieldType: 106, Name: '不含税金额'
         }] }] }
       } }), { headers: { 'Content-Type': 'application/json' } });
     }

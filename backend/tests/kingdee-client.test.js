@@ -36,6 +36,8 @@ test('local and production saves use their environment business-line fields and 
       ResponseStatus: { IsSuccess: true }, NeedReturnData: { Entrys: [{ Key: 'FEntity', Fields: [{
         Key: 'F_ora_Date_83g', PropertyName: 'F_ora_Date_83g', FieldType: 61,
         Name: [{ Key: 2052, Value: '提交日期' }]
+      }, {
+        Key: 'F_ora_Decimal_qtr', PropertyName: 'F_ora_Decimal_qtr', FieldType: 106, Name: '不含税金额'
       }] }] }
     } });
     if (path.includes('ExecuteBillQuery')) {
@@ -514,6 +516,7 @@ test('an unchanged existing bill with a signed refund is accepted without callin
   let saveCount = 0;
   globalThis.fetch = async (url, options = {}) => {
     const path = String(url);
+    if (path.includes('QueryBusinessInfo')) return localAmountMetadata();
     if (path.includes('AuthService.ValidateUser')) {
       return jsonResponse({ LoginResultType: 1 }, { 'Set-Cookie': 'kdservice-sessionid=abc; Path=/' });
     }
@@ -603,6 +606,7 @@ test('refunds allow positive Kingdee expense magnitude only, rejecting changed g
   let negativeFlag = false;
   globalThis.fetch = async (url) => {
     const path = String(url);
+    if (path.includes('QueryBusinessInfo')) return localAmountMetadata();
     if (path.includes('ValidateUser')) return jsonResponse({ LoginResultType: 1 }, { 'Set-Cookie': 'session=test' });
     if (path.includes('SwitchOrg')) return jsonResponse({ Result: { ResponseStatus: { IsSuccess: true } } });
     if (path.includes('DynamicFormService.Save')) return jsonResponse({ Result: {
@@ -671,6 +675,7 @@ test('corrects sign reversals in either untaxed field and verifies both after th
   let patches;
   globalThis.fetch = async (url, options = {}) => {
     const path = String(url);
+    if (path.includes('QueryBusinessInfo')) return localAmountMetadata();
     if (path.includes('ValidateUser')) return jsonResponse({ LoginResultType: 1 }, { 'Set-Cookie': 'session=test' });
     if (path.includes('SwitchOrg')) return jsonResponse({ Result: { ResponseStatus: { IsSuccess: true } } });
     if (path.includes('DynamicFormService.Save')) {
@@ -1452,6 +1457,15 @@ test('checks for a same-number replacement before confirming a deleted reimburse
     restore();
   }
 });
+
+function localAmountMetadata() {
+  return jsonResponse({ Result: { ResponseStatus: { IsSuccess: true }, NeedReturnData: {
+    Entrys: [{ Key: 'FEntity', Fields: [
+      { Key: 'F_ora_Date_83g', PropertyName: 'F_ora_Date_83g', FieldType: 61, Name: '提交日期' },
+      { Key: 'F_ora_Decimal_qtr', PropertyName: 'F_ora_Decimal_qtr', FieldType: 106, Name: '不含税金额' }
+    ] }]
+  } } });
+}
 
 function jsonResponse(body, headers = {}) {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json', ...headers } });

@@ -1049,8 +1049,19 @@ async function pushErp() {
 
 async function queryProcess() {
   const sourceId = requiredSourceId();
-  if (state.preparedSourceIds.has(sourceId) || state.pushedSourceIds.has(sourceId)) {
-    show(await api.getProcess(sourceId), '已读取费用报销单本地处理记录。');
+  if (state.preparedSourceIds.has(sourceId) || state.pushedSourceIds.has(sourceId)
+    || state.pendingVerificationSourceIds.has(sourceId)) {
+    const record = await api.getProcess(sourceId);
+    if (state.pendingVerificationSourceIds.has(sourceId) && record.lastErpRetryErrorCode) {
+      show(record, [
+        `金蝶单号 ${record.erpNumber} 已保存，待核对（${record.lastErpRetryErrorCode}）。`,
+        record.lastErpRetryErrorMessage,
+        formatVerificationDifferences(record.erpVerificationMismatches),
+        '核对后可点击“保存/更新费用报销单”更新原单。'
+      ].filter(Boolean).join('\n'));
+      return;
+    }
+    show(record, '已读取费用报销单本地处理记录。');
     return;
   }
   show({ sourceId }, '该来源单据尚未生成费用报销单，请先点击“生成费用报销单”。');
@@ -1086,17 +1097,19 @@ async function refreshRecords() {
   const selectedAcctIdRecords = records.filter((record) =>
     record.kingdeeAcctIdKey === state.selectedKingdeeAcctIdKey);
   state.preparedSourceIds = new Set(selectedAcctIdRecords
-    .filter((record) => record.processStage === 'EXPENSE_REIMBURSEMENT_PREPARED')
+    .filter((record) => record.processStage === 'EXPENSE_REIMBURSEMENT_PREPARED'
+      && record.erpSaveStatus !== 'missing')
     .flatMap(processSourceIds));
   const savedRecords = selectedAcctIdRecords.filter((record) =>
     isConfirmedErpSave(record) && record.erpSaveStatus === 'confirmed');
   state.pushedSourceIds = new Set(savedRecords.flatMap(processSourceIds));
   state.unverifiedErpSourceIds = new Set(selectedAcctIdRecords
     .filter((record) => record.erpSaveStatus === 'unverified').flatMap(processSourceIds));
-  state.pendingVerificationSourceIds = new Set(selectedAcctIdRecords
-    .filter((record) => record.erpVerificationPending && record.erpSaveStatus !== 'missing')
-    .flatMap(processSourceIds));
-  state.pushedExpenseReimbursementKeys = new Set(savedRecords
+  const pendingRecords = selectedAcctIdRecords.filter((record) =>
+    record.erpVerificationPending && record.erpSaveStatus !== 'missing');
+  state.pendingVerificationSourceIds = new Set(pendingRecords.flatMap(processSourceIds));
+  // Pending bills already have an ERP identity, even though verification has not passed.
+  state.pushedExpenseReimbursementKeys = new Set([...savedRecords, ...pendingRecords]
     .map((record) => String(record.sourceId || '').trim())
     .filter(Boolean));
   renderSourceQueue(state.syncedDocuments);
@@ -1223,9 +1236,13 @@ function expenseReimbursementGroupKey(record) {
   return expenseReimbursementSelectionKey(record);
 }
 
+function hasErpSave(sourceId) {
+  return state.pushedSourceIds.has(sourceId) || state.pendingVerificationSourceIds.has(sourceId);
+}
+
 function hasSavedExpenseReimbursementGroup(record) {
-  if (state.pushedSourceIds.has(record?.sourceId)) return true;
-  return state.pushedExpenseReimbursementKeys.has(expenseReimbursementGroupKey(record));
+  return hasErpSave(record?.sourceId)
+    || state.pushedExpenseReimbursementKeys.has(expenseReimbursementGroupKey(record));
 }
 
 function processSourceIds(record) {
@@ -1317,22 +1334,24 @@ function renderActionState() {
   const sourceId = sourceIdInput.value.trim();
   const hasSelection = state.selectedSourceIds.size > 0;
   const hasSource = Boolean(hasSelection || sourceId || fields.mockFixedJson.value.trim());
-  const pushed = sourceId ? state.pushedSourceIds.has(sourceId) : false;
-  const hasPushedSelection = selectedLedgerRecords()
-    .some((record) => state.pushedSourceIds.has(record.sourceId));
-  const viewSourceId = sourceId || selectedLedgerRecords()[0]?.sourceId || '';
+  const selected = selectedLedgerRecords();
+  const pushed = hasErpSave(sourceId);
+  const canUpdate = hasSelection ? selected.some(hasSavedExpenseReimbursementGroup) : pushed;
+  const viewSourceId = sourceId || selected[0]?.sourceId || '';
   const canViewVoucher = state.preparedSourceIds.has(viewSourceId)
-    || state.pushedSourceIds.has(viewSourceId);
+    || hasErpSave(viewSourceId);
   const tenantWaiting = isSelectedTenantWaiting();
   controls.syncFenbeitong.disabled = tenantWaiting || state.syncRunning;
   controls.syncFenbeitong.textContent = state.syncRunning ? '同步中…' : '同步分贝通';
   controls.syncFenbeitong.setAttribute('aria-busy', String(state.syncRunning));
   controls.sync.disabled = tenantWaiting || state.syncRunning;
   controls.generateVoucher.disabled = !hasSource;
-  controls.saveErp.disabled = !hasSource || pushed;
-  controls.resaveErp.disabled = !hasPushedSelection && !pushed;
+  controls.saveErp.disabled = state.batchSaveRunning || !hasSource || pushed;
+  controls.resaveErp.disabled = state.batchSaveRunning || !canUpdate;
+  controls.resaveErp.title = canUpdate ? '更新已保存或待核对的金蝶原单，首次保存其余选中单据' : '请先选择已保存或已保存待核对的单据';
   controls.viewVoucher.disabled = !canViewVoucher;
-  controls.viewVoucher.title = canViewVoucher ? '' : '请先生成费用报销单';
+  controls.viewVoucher.title = state.pendingVerificationSourceIds.has(viewSourceId)
+    ? '查看金蝶单号和待核对原因' : canViewVoucher ? '' : '请先生成费用报销单';
   controls.preview.disabled = !hasSource;
   controls.prepare.disabled = !hasSource;
   controls.pushErp.disabled = !hasSource || pushed;
@@ -1347,6 +1366,7 @@ function getActionBlockReason({ sourceId, pushed }) {
   if (!state.configSaved) return '未满足原因：请先保存配置。';
   if (state.syncedDocuments.length === 0) return '未满足原因：请先同步分贝通单据。';
   if (!sourceId && state.selectedSourceIds.size === 0) return '未满足原因：请先选择待处理单据。';
+  if (state.pendingVerificationSourceIds.has(sourceId)) return '请先查看费用报销单核对差异，再更新金蝶原单。';
   if (pushed) return '该单据已保存，下一步由财务人工审核。';
   return '当前可生成费用报销单并保存到金蝶费用报销单列表。';
 }
@@ -1483,12 +1503,13 @@ function renderSourceQueue(records) {
     const legacyUnverified = isLegacyUnverified(record);
     const selected = state.selectedSourceIds.has(record.sourceId);
     const prepared = state.preparedSourceIds.has(record.sourceId);
-    const pushed = state.pushedSourceIds.has(record.sourceId);
+    const pending = state.pendingVerificationSourceIds.has(record.sourceId);
+    const pushed = hasErpSave(record.sourceId);
     const actionText = prepared ? '重新生成' : '生成费用报销单';
     return `
       <tr class="${selected ? 'selected' : ''}">
         <td><input class="row-checkbox" type="checkbox" data-source-id="${escapeHtml(record.sourceId)}" aria-label="选择 ${escapeHtml(displaySourceCode(record))}" ${selected ? 'checked' : ''} ${legacyUnverified ? 'disabled' : ''} /></td>
-        ${renderLedgerCell('status', `<span class="status-tag">${escapeHtml(queueStatus(record))}</span>`)}
+        ${renderLedgerCell('status', `<span class="status-tag"${pending ? ' title="选中后点击“查看费用报销单”可查看待核对原因"' : ''}>${escapeHtml(queueStatus(record))}</span>`)}
         ${renderLedgerCell('sourceType', escapeHtml(`${summary.sourceKindName}${summary.sourceForm ? ` · ${summary.sourceForm}` : ''}`))}
         ${renderLedgerCell('documentType', escapeHtml(summary.documentType))}
         ${renderLedgerCell('sourceCode', escapeHtml(displaySourceCode(record)))}
@@ -1576,8 +1597,7 @@ function filterLedgerRecords(records) {
   const toolbarStatusFilter = saveStatusToolbarFilterSelect.value;
   return expandLedgerRecords(records).filter((record) => {
     const summary = buildSourceSummary(record);
-    const savedToErp = state.pushedSourceIds.has(record.sourceId)
-      || state.pendingVerificationSourceIds.has(record.sourceId);
+    const savedToErp = hasErpSave(record.sourceId);
     const unverified = state.pendingVerificationSourceIds.has(record.sourceId)
       || (!savedToErp && state.unverifiedErpSourceIds.has(record.sourceId));
     if ((toolbarStatusFilter || statusFilter) === 'saved' && !savedToErp) return false;
@@ -2707,6 +2727,8 @@ function showOperationFeedback(message, isError = false) {
 function startBatchProgress(total, action) {
   resumeBatchSave();
   state.batchSaveRunning = true;
+  controls.saveErp.disabled = true;
+  controls.resaveErp.disabled = true;
   if (retryFailedSaveButton) retryFailedSaveButton.disabled = true;
   if (pauseSaveButton) {
     pauseSaveButton.hidden = false;
@@ -2736,6 +2758,17 @@ function setFailedErpSaveRecords(failures) {
     : '重试失败单据';
 }
 
+function formatVerificationDifferences(differences = []) {
+  if (!differences?.length) return '';
+  const value = (item) => item == null || item === '' ? '空' : String(item);
+  const fields = differences.slice(0, 3).map(({ field, label, expected, actual }) => {
+    const name = label ? `${label}（${field}）` : field;
+    if (expected === undefined && actual === undefined) return name;
+    return `${name} 发送 ${value(expected)}，回读 ${value(actual)}`;
+  });
+  return `共 ${differences.length} 项差异，${fields.join('；')}`;
+}
+
 function showPendingVerificationBatch(batch, total) {
   const pending = batch.pendingVerifications || [];
   if (!pending.length) return false;
@@ -2747,12 +2780,13 @@ function showPendingVerificationBatch(batch, total) {
     sourceCode: displaySourceCode(item),
     erpFid: error.detail.savedResult.erpFid,
     erpNumber: error.detail.savedResult.erpNumber,
+    code: error.code,
     mismatches: error.detail.mismatches || [],
     message: error.message
   }));
   show({ successCount: batch.successes.length, pendingVerificationCount: pending.length,
     failedCount: failed.length, skippedCount: skipped.length, pendingVerifications: records },
-  `批量处理结束：已保存并核对 ${batch.successes.length} 张，已保存ERP·待核对 ${pending.length} 张，未保存 ${failed.length} 张，业务跳过 ${skipped.length} 张。待核对单据将更新金蝶原单，不会重复新建。\n待核对明细：\n${formatBatchFailureDetails(pending)}${failed.length ? `\n未保存明细：\n${formatBatchFailureDetails(failed)}` : ''}`);
+  `批量处理结束：已保存并核对 ${batch.successes.length} 张，已保存ERP·待核对 ${pending.length} 张，未保存 ${failed.length} 张，业务跳过 ${skipped.length} 张。选中待核对单据，点击“查看费用报销单”查看原因，核对后用“保存/更新费用报销单”更新原单。\n待核对明细：\n${formatBatchFailureDetails(pending)}${failed.length ? `\n未保存明细：\n${formatBatchFailureDetails(failed)}` : ''}`);
   finishBatchProgress(total, batch.successes.length, failed.length, true, skipped.length, pending.length);
   return true;
 }

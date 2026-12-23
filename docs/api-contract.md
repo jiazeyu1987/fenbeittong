@@ -50,3 +50,9 @@ Already-saved source records are blocked unless `forceRetry=true`. A retry updat
 ## Logs
 
 `GET /api/operations/logs` returns sanitized sync, prepare, save, retry, scheduler and configuration events. Secret-like fields are redacted before persistence.
+
+`GET /api/operations/logs?view=history` searches archived events with the same session and query permission. Filters are `keyword`, `status`, `action`, `start` and `end` (inclusive ISO timestamps). The first page returns `total`, `failed`, `actions`, `snapshot`, `logs` and `next`. For subsequent pages keep the filters and snapshot fixed and pass the previous `next` as `before`. Each page holds at most 200 events. A null cursor ends the result.
+
+The log center exports every matching page to a self-contained offline HTML viewer or JSON. Each export checks record IDs, total and failure counts. Files contain business details and should be kept private. New events require a fresh export.
+
+Back up `operation-history.sqlite` together with `state.json` in `APP_DATA_DIR`. The first history query or state write imports surviving recent events by ID. Events evicted before the upgrade cannot be reconstructed. Archive writes are retried from the state file after an interruption. The archive has no automatic deletion policy. Monitor disk usage and use date filters for large downloads.

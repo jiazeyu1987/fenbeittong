@@ -1,10 +1,12 @@
 import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { handleApi } from '../backend/src/routes.js';
-import { resetRepository, saveSyncedDocument } from '../backend/src/repository.js';
+import { recordOperation, resetRepository, saveSyncedDocument } from '../backend/src/repository.js';
+import { archiveOperations } from '../backend/src/operation-history.js';
 import { clearKingdeeEmployeeNumberCacheForTest } from '../backend/src/adapters/kingdee-client.js';
 
 function startTestServer() {
@@ -468,6 +470,74 @@ test('workbench shows saved dates pending verification and retries the same ERP 
   }
 });
 
+test('a regenerated monthly bill pending verification can be inspected and updated once after reload', async () => {
+  const restoreEnv = forceMockExternalEnv();
+  const removed = new Set();
+  const diagnostic = { saveIds: [], dropBusinessLine: true };
+  const restoreFetch = stubKingdeeFetch(removed, diagnostic);
+  clearKingdeeEmployeeNumberCacheForTest();
+  resetRepository();
+  const { server, baseUrl } = await startTestServer();
+  let browser;
+  try {
+    const extra = JSON.parse(readFileSync('mock-data/fenbeitong-online-bill-valid.json', 'utf8'));
+    extra.data.order.order_id = extra.data.order.source_order_id = 'EXTRA-ORDER';
+    saveSyncedDocument(extra, '', { sourceMode: 'mock', tenantKey: 'puhui' });
+    browser = await launchTestBrowser();
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    const selectMonthly = async () => {
+      await page.selectOption('#sourceTypeFilterSelect', 'ONLINE_MONTHLY_BILL');
+      await expectTotal(page, 'Total 2 ·');
+      await page.check('#selectAllRowsCheckbox');
+    };
+    const waitForStatus = (status) => page.waitForFunction((expected) => {
+      const cells = [...document.querySelectorAll('#sourceQueueBody [data-column-key="status"]')];
+      return cells.length === 2 && cells.every((cell) => cell.textContent.trim() === expected);
+    }, status);
+    const update = page.locator('#resaveErpButton');
+    await page.goto(baseUrl);
+    for (let i = 0; i < 2; i += 1) {
+      await page.click('#syncFenbeitongButton');
+      await page.waitForSelector('#syncFenbeitongButton[aria-busy="false"]');
+      await selectMonthly();
+      assert.equal(await update.isDisabled(), true);
+      await page.click('#generateVoucherButton');
+      await waitForStatus('已生成');
+      await page.click('#saveErpButton');
+      await waitForStatus('已保存ERP·待核对');
+      assert.equal(diagnostic.saveIds.length, i + 1);
+      if (i === 0) removed.add(diagnostic.saveIds[0]);
+    }
+    const [deletedFid, pendingFid] = diagnostic.saveIds;
+    assert.notEqual(pendingFid, deletedFid);
+    await page.reload();
+    await expectTotal(page, 'Total 202');
+    await selectMonthly();
+    await waitForStatus('已保存ERP·待核对');
+    assert.equal(await update.isEnabled(), true);
+    await page.click('#viewVoucherButton');
+    const feedback = page.locator('#operationFeedbackMessage');
+    await page.waitForFunction(() => document.querySelector('#operationFeedbackMessage')
+      .textContent.includes('KINGDEE_BUSINESS_LINE_MISMATCH'));
+    assert.match(await feedback.innerText(), /FEntity\[0\]\.F_ora_Text_83g/);
+    assert.ok((await feedback.innerText()).includes(pendingFid));
+    diagnostic.dropBusinessLine = false;
+    const request = page.waitForRequest('**/api/fenbeitong-expense-reimbursement/save-erp');
+    await update.click();
+    assert.equal((await request).postDataJSON().forceRetry, true);
+    await waitForStatus('已保存ERP');
+    assert.match(await feedback.innerText(), /首次保存 0 张，更新 1 张/);
+    assert.deepEqual(diagnostic.saveIds, [deletedFid, pendingFid, pendingFid]);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+    restoreFetch();
+    restoreEnv();
+    clearKingdeeEmployeeNumberCacheForTest();
+  }
+});
+
 test('rebuilt same-number bill retains its new FID when date verification fails', async () => {
   const restoreEnv = forceMockExternalEnv();
   const diagnostic = { saveIds: [] };
@@ -600,6 +670,71 @@ test('a failed grouped save releases its queue so the next source order can fini
     restoreFetch();
     restoreEnv();
     clearKingdeeEmployeeNumberCacheForTest();
+  }
+});
+
+test('log exports include every filtered page from one snapshot and work offline without network access', async () => {
+  const restoreEnv = forceMockExternalEnv();
+  resetRepository();
+  archiveOperations(process.env.APP_DATA_DIR, Array.from({ length: 203 }, (_, i) => ({
+    id: 'log-' + i, createdAt: '2026-12-23T01:00:00Z', action: 'ERP_SAVE_VERIFY',
+    status: i < 201 ? 'FAILED' : 'SUCCESS',
+    detail: { erpNumber: '00138085-' + i, message: '</script><img src=x onerror=alert(1)>', mismatches: [{ expected: -16, actual: 16 }] }
+  })));
+  const { server, baseUrl } = await startTestServer();
+  let browser;
+  try {
+    browser = await launchTestBrowser();
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    await page.goto(baseUrl + '/logs.html');
+    await page.getByText('匹配 203 条', { exact: false }).waitFor();
+    await page.selectOption('#logStatusSelect', 'FAILED');
+    await page.fill('#logQueryInput', '00138085');
+    await page.click('#queryLogsButton');
+    await page.getByText('匹配 201 条', { exact: false }).waitFor();
+    recordOperation('ERP_SAVE_VERIFY', 'FAILED', { erpNumber: '00138085-later' });
+    await page.click('#nextLogs');
+    await page.getByText('第 2 / 2 页').waitFor();
+    assert.equal(await page.locator('#logTableBody tr').count(), 1);
+    const download = async (button) => {
+      const pending = page.waitForEvent('download');
+      await page.click(button);
+      return pending;
+    };
+    const json = JSON.parse(readFileSync(await (await download('#exportLogJson')).path(), 'utf8'));
+    assert.equal(json.total, 201);
+    assert.equal(json.failed, 201);
+    assert.equal(new Set(json.logs.map(log => log.id)).size, 201);
+    assert.equal(json.logs[0].id, 'log-200');
+    assert.equal(json.logs.at(-1).id, 'log-0');
+    const html = await download('#exportLogHtml');
+    const file = process.env.APP_DATA_DIR + '/offline-test.html';
+    await html.saveAs(file);
+    await page.route('**/api/operations/logs?*', route => route.fulfill({
+      json: { success: true, data: json.logs.slice(0, 200) }
+    }));
+    await page.fill('#logQueryInput', '00138085-200');
+    await page.click('#queryLogsButton');
+    await page.getByText('旧版服务仅提供最近 200 条 · 匹配 1 条', { exact: false }).waitFor();
+    const recent = JSON.parse(readFileSync(await (await download('#exportLogJson')).path(), 'utf8'));
+    assert.equal(recent.recentOnly, true);
+    assert.equal(recent.logs[0].id, 'log-200');
+    await page.context().setOffline(true);
+    await page.goto(pathToFileURL(file).href);
+    await page.getByText('201 条 · 1/3').waitFor();
+    await page.fill('#keyword', '00138085-0');
+    assert.equal(await page.locator('article').count(), 1);
+    assert.equal(await page.locator('img').count(), 0);
+    await page.click('summary');
+    assert.match(await page.innerText('pre'), /"expected": -16/);
+    await page.click('#reset');
+    await page.click('#next');
+    assert.equal(await page.innerText('#count'), '201 条 · 2/3');
+  } finally {
+    if (browser) await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+    restoreEnv();
   }
 });
 
@@ -765,6 +900,10 @@ function stubKingdeeFetch(removedErpIds, diagnostic = {}) {
         NeedReturnData: { Entrys: [{ Key: 'FEntity', Fields: [{
           Key: 'F_ora_Date_83g', PropertyName: 'F_ora_Date_83g', FieldType: 61,
           Name: [{ Key: 2052, Value: '提交日期' }]
+        }, {
+          Key: 'FTaxSubmitAmt', FieldType: 106, Name: '费用金额'
+        }, {
+          Key: 'FLOCNOTAXAMOUNT', FieldType: 106, Name: '不含税金额本位币'
         }] }] }
       } }), { headers: { 'Content-Type': 'application/json' } });
     }
@@ -798,6 +937,7 @@ function stubKingdeeFetch(removedErpIds, diagnostic = {}) {
       const payload = JSON.parse(body.data);
       assert.equal(payload.Model.FOrgID.FNumber, '886');
       assert.ok(payload.Model.FEntity.length >= 2);
+      assert.ok(payload.Model.FEntity.every((entry) => !Object.hasOwn(entry, 'F_ora_Decimal_qtr')));
       if (diagnostic.rebuilt && String(payload.Model.FID) === diagnostic.rebuilt.oldFid) {
         return Response.json({ Result: { ResponseStatus: { IsSuccess: false,
           Errors: [{ Message: '数据在系统中不存在，可能已经被删除 [TableName=t_ER_ExpenseReimb]' }] } } });
@@ -828,6 +968,10 @@ function stubKingdeeFetch(removedErpIds, diagnostic = {}) {
       }
       assert.equal(body.formid, 'ER_ExpReimbursement');
       const id = JSON.parse(body.data).Id;
+      if (removedErpIds.has(String(id))) {
+        return Response.json({ Result: { ResponseStatus: { IsSuccess: false,
+          Errors: [{ Message: '数据在系统中不存在，可能已经被删除 [TableName=t_ER_ExpenseReimb]' }] } } });
+      }
       const model = savedModels.get(String(id));
       return new Response(JSON.stringify({
         Result: {
@@ -853,6 +997,7 @@ function stubKingdeeFetch(removedErpIds, diagnostic = {}) {
             ER_ExpenseReimbEntry: model.FEntity.map((entry) => ({
               ...entry,
               F_ora_Date_83g: diagnostic.dropSubmissionDate ? null : entry.F_ora_Date_83g,
+              F_ora_Text_83g: diagnostic.dropBusinessLine ? null : entry.F_ora_Text_83g,
               BankBranch: entry.FBankBranch,
               BankAccountName: entry.FBankAccountName,
               BankAccount: entry.FBankAccount
