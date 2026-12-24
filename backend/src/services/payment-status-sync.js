@@ -223,7 +223,13 @@ export function matchPaymentBills(records, paymentBills) {
       return { error: baseResult(record, 'INVALID_ERP_PAYLOAD', '本地ERP费用报销单数据无法解析，已跳过。') };
     }
     const employeeNumber = referenceNumber(model.FProposerID);
-    const reimbursementAmount = roundMoney(model.FReqAmountSum);
+    // Older FReqAmountSum values may contain department attribution instead of gross.
+    // Keep legacy records and bills without a payment request on their original path.
+    const useExpenseTotal = record.sourceType === 'OFFLINE_REIMBURSEMENT'
+      && String(model.FRequestType) !== '0';
+    const reimbursementAmount = roundMoney(useExpenseTotal
+      ? model.FExpAmountSum ?? model.FReqReimbAmountSum ?? model.FReqAmountSum
+      : model.FReqAmountSum);
     const reimbursementDate = dateOnly(model.FDate);
     if (!employeeNumber || !Number.isFinite(reimbursementAmount) || !reimbursementDate) {
       return { error: baseResult(record, 'INVALID_ERP_PAYLOAD', 'ERP费用报销单缺少员工编号、报销金额或日期，已跳过。') };

@@ -12,7 +12,7 @@
 | request organization | 公司主体 | 自定义字段1 |
 | reimbursement total | 报销金额 | 应还款总金额 |
 | expense item | 费用类别 | 费用类别/业务类别 |
-| request/refund total | 费用归属部门金额 | blank |
+| request/refund total | 费用明细报销金额合计 | blank |
 | source document status | 单据状态 | blank |
 | expense organization | 公司主体 | 自定义字段1 |
 | payment amount | 企业支付金额 `company_pay_price` | 应还款总金额 |
@@ -24,6 +24,10 @@
 | traffic type (`F_PAEZ_Text1`) | blank | 交通类业务线（用车、机票、火车） |
 | purpose (`FRemark`) | 费用描述 | 订单关联申请单的 `apply_reason`（例如“商务洽谈”） |
 | expense department (`FExpenseDeptEntryID`) | 费用归属部门名称 | 预订 / 下单 / 用餐人直属部门 |
+
+For Puhui organization `886`, Fenbeitong 技术部 (`9565056221672`) defaults to
+Kingdee 研发部 (`BM000008`). This mapping uses the source department number
+and leaves the separate 市场技术部 mapping unchanged.
 
 Online settlement details are kept as signed rows. Refunds remain negative and
 value-added service charges remain independent rows; neither is merged into the
@@ -48,7 +52,7 @@ magnitude, a missing entry ID or another mismatched field stops the correction.
 A partially applied correction remains pending verification.
 `business line + source detail id` identifies the source row, while every row
 must satisfy `enterprise payment = tax + excluding tax` in the source data.
-The ERP payload never substitutes missing dates, locations, purpose, tax, or
+The online ERP payload never substitutes missing dates, locations, purpose, tax, or
 excluding-tax values. Source-provided blank cells stay blank.
 
 `FDate` takes the offline final approval time (including `complete_time`) or online enterprise bill date. Before a real preview/save, `QueryBusinessInfo` resolves the unique writable date field named 提交日期 in the selected account. Both `FBillHead` and `FEntity` are supported; the field key is used on Save and its property name on View. Missing, ambiguous or locked fields stop the operation before Save. The local test account's `FEntity[].F_ora_Date_83g` is not assumed to exist in production. Metadata is cached for ten minutes per service, account, user and organization, and failed queries are not cached.
@@ -61,9 +65,32 @@ Untaxed amount verification failures include the detail row, expected/read-back 
 
 The workbench shows these dates as 终审日期 and 提交日期. `FProposerID`, `FRequestDeptID`, `FOrgID`, `FExpenseOrgId`, totals and `FEntity` fields receive the mapped values. Employee lookup must find the exact employee in the target organization before saving; a missing lookup never falls back to a raw source employee code. Kingdee's `FDocumentStatus` remains `Z` (draft) in the Save request. Local runs write the business line to `FEntity[].F_ora_Text_83g`. Production runs (`NODE_ENV=production`) write to `FEntity[].F_WSGV_Text_qtr`; this explicit production mapping is unchanged. Save verification reads the same field that was written. Missing source business-line values remain blank.
 
-The workbench displays returned amounts independently: a present zero, negative value or value that does not balance the reimbursement amount is retained. For offline rows, each expense custom amount has priority. If it is absent, the corresponding explicitly returned invoice amount is displayed and labeled 发票金额. Multiple invoices are summed only when all invoices return that amount; incomplete invoice values are never silently treated as zero. A partial-use invoice still displays its returned face amounts with the invoice label; no prorating or subtraction from gross is performed. This display fallback does not substitute invoice amounts into the ERP expense mapping. The workbench header tooltips describe the source, and the footer counts invoice-derived display rows.
+For offline reimbursements, the ledger, CSV and Kingdee expense entries use
+`expenses[].total_amount` for both 报销金额 and 申请退/付款金额. Each request
+entry uses the corresponding expense gross. The three request header amounts
+(`FReqAmountSum`, `FLocReqAmountSum`, `FReqPayReFoundAmountSum`) use the sum of those
+entries. Department attribution remains available for reference. The existing
+retry without a payment request still clears request amounts when the employee
+bank details are missing. Expense tax and net values take priority, including explicit
+zero. Missing fields use the corresponding invoice amounts. Sum a field only
+when every participating invoice supplies it. Skip explicitly unused invoices.
+Keep the selected tax for partial use without prorating. If net is missing or
+does not balance, calculate net in cents as gross minus tax. The ledger labels
+invoice amounts 发票金额 and derived net amounts 已计算. For an offline expense
+with no linked invoice and both split fields blank, use zero tax (默认零税额)
+and the expense gross as net, including the custom Kingdee net field. In other
+cases without a tax value, leave the ERP tax split unset. Receipt fields retain the original
+invoice values. Incomplete tax splits leave both tax and net totals unset in
+the preview. Explicit zero tax remains zero. A missing expense amount stays
+blank in the ledger and CSV and fails validation before ERP generation.
 
-The workbench footer totals 报销金额, 税额 and 不含税金额 over all filtered detail rows, across pages, with refunds subtracted. Each column counts missing values independently. Known amounts are shown as 已知合计 with the number of missing rows. If every value is missing, the total is shown as — rather than zero. Missing values are never calculated from reimbursement amounts. The sum of displayed tax and untaxed columns can differ from reimbursement totals where source invoice face amounts differ from actual reimbursement amounts.
+When an offline payment bill lacks a source number, match the employee, date
+and reimbursement total (`FExpAmountSum`, then `FReqReimbAmountSum`). The
+request amount on older bills may reflect department attribution. Use it only for
+legacy records missing those totals or when the payment request is disabled.
+Explicit source references still take precedence.
+
+The workbench footer totals 报销金额, 税额 and 不含税金额 over all filtered detail rows, across pages, with refunds subtracted. Each column counts missing values independently. Known amounts are shown as 已知合计 with the number of missing rows. If every value is missing, the total is shown as — rather than zero.
 
 Hover over or activate a missing count to see the affected source numbers for
 that column. The count represents rows. Copying the list places each distinct

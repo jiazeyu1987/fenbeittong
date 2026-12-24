@@ -11,7 +11,7 @@ import {
 
 import { encodeCsvCell } from './csv-export.js';
 import { summarizeExpenseInvoices } from './invoice-fields.js';
-import { expenseDisplayAmounts, sourceAmount } from './expense-display-amounts.js';
+import { expenseDisplayAmounts, sourceAmount } from './expense-display-amounts.js?v=20261224-zero-tax';
 import { calculatePagination, visiblePageNumbers } from './pagination.js';
 import { formatFieldMapping, parseFieldMapping } from './field-mapping.js';
 import { saveCsvToDesktop } from './desktop-export.js';
@@ -73,7 +73,7 @@ const state = {
   ledgerDateRange: { field: 'expenseDate', startDate: '', endDate: '' },
   requesterQuery: { name: '', exact: false },
   selectedSourceIds: new Set(),
-  visibleColumnKeys: new Set(['status', 'sourceType', 'documentType', 'sourceCode', 'applicationDate', 'finalReviewDate', 'time', 'requester', 'employeeOpenBank', 'employeeAccountName', 'employeeBankAccount', 'departmentAttributionAmount', 'splitTaxAmount', 'splitExcludingTaxAmount', 'expenseCategories', 'businessLine', 'reason', 'expenseDepartment', 'department', 'startLocation', 'arrivalLocation', 'trafficType', 'purpose', 'expenseOrganization', 'paymentAmount', 'invoiceType', 'invoiceCode', 'invoiceNumber', 'invoiceIssueDate', 'sellerName', 'buyerName', 'invoiceTaxAmount', 'invoiceExcludingTaxAmount', 'invoiceTotalAmount', 'requestOrganization', 'requestPaymentAmount', 'sourceDocumentStatus', 'interfaceSource']),
+  visibleColumnKeys: new Set(['status', 'sourceType', 'documentType', 'sourceCode', 'applicationDate', 'finalReviewDate', 'time', 'requester', 'employeeOpenBank', 'employeeAccountName', 'employeeBankAccount', 'totalAmount', 'splitTaxAmount', 'splitExcludingTaxAmount', 'expenseCategories', 'businessLine', 'reason', 'expenseDepartment', 'department', 'startLocation', 'arrivalLocation', 'trafficType', 'purpose', 'expenseOrganization', 'paymentAmount', 'invoiceType', 'invoiceCode', 'invoiceNumber', 'invoiceIssueDate', 'sellerName', 'buyerName', 'invoiceTaxAmount', 'invoiceExcludingTaxAmount', 'invoiceTotalAmount', 'requestOrganization', 'requestPaymentAmount', 'sourceDocumentStatus', 'interfaceSource']),
   sortField: 'time',
   sortDirection: 'desc',
   lastPreview: null,
@@ -146,7 +146,8 @@ const voucherValidationList = document.querySelector('#voucherValidationList');
 const previewHashSummary = document.querySelector('#previewHashSummary');
 const financeReviewSummary = document.querySelector('#financeReviewSummary');
 const operationFeedback = document.querySelector('#operationFeedback');
-const operationFeedbackMessage = document.querySelector('#operationFeedbackMessage');
+const feedbackSummary = document.querySelector('#operationFeedbackSummary');
+const feedbackDetails = document.querySelector('#operationFeedbackDetails');
 const batchProgress = document.querySelector('#batchProgress');
 const batchProgressText = document.querySelector('#batchProgressText');
 const batchProgressPercent = document.querySelector('#batchProgressPercent');
@@ -811,7 +812,7 @@ async function pushSelectedToErp() {
       records: pushed,
       skipped,
       failures
-    }, `批量处理结束：已保存 ${pushed.length} 张，业务跳过 ${skipped.length} 张，未保存 ${failures.length} 张。失败原因汇总：${failureReasons}。${skipped.length ? `跳过原因：${skippedReasons}。` : ''}失败人员：${failedPeople}；其他单据已继续处理。\n失败明细：\n${formatBatchFailureDetails(failures)}`);
+    }, `批量处理结束：已保存 ${pushed.length} 张，业务跳过 ${skipped.length} 张，未保存 ${failures.length} 张。\n失败原因汇总：${failureReasons}。${skipped.length ? `跳过原因：${skippedReasons}。` : ''}失败人员：${failedPeople}；其他单据已继续处理。\n失败明细：\n${formatBatchFailureDetails(failures)}`);
     finishBatchProgress(records.length, pushed.length, failures.length, true, skipped.length);
     await refreshAll();
     return;
@@ -824,7 +825,7 @@ async function pushSelectedToErp() {
       skippedCount: skipped.length,
       records: pushed,
       skipped
-    }, `批量处理结束：已保存 ${pushed.length} 张，自动跳过 ${skipped.length} 张。跳过原因：${skippedReasons}。`);
+    }, `批量处理结束：已保存 ${pushed.length} 张，自动跳过 ${skipped.length} 张。\n跳过原因：${skippedReasons}。`);
     finishBatchProgress(records.length, pushed.length, 0, false, skipped.length);
     await refreshAll();
     return;
@@ -1520,7 +1521,7 @@ function renderSourceQueue(records) {
         ${renderLedgerCell('employeeOpenBank', escapeHtml(summary.employeeOpenBank))}
         ${renderLedgerCell('employeeAccountName', escapeHtml(summary.employeeAccountName))}
         ${renderLedgerCell('employeeBankAccount', escapeHtml(summary.employeeBankAccount))}
-        ${renderLedgerCell('departmentAttributionAmount', formatMoney(summary.departmentAttributionAmount), 'amount')}
+        ${renderLedgerCell('totalAmount', formatOptionalMoney(summary.totalAmount), 'amount')}
         ${renderLedgerCell('splitTaxAmount', renderSplitMoney(summary, 'splitTaxAmount'), 'amount')}
         ${renderLedgerCell('splitExcludingTaxAmount', renderSplitMoney(summary, 'splitExcludingTaxAmount'), 'amount')}
         ${renderLedgerCell('expenseCategories', escapeHtml(displayExpenseCategories(record, summary.expenseCategories)))}
@@ -1650,7 +1651,7 @@ function renderLedgerTotals(records) {
   const amountKeys = new Set([
     'splitTaxAmount',
     'splitExcludingTaxAmount',
-    'departmentAttributionAmount',
+    'totalAmount',
     'invoiceTaxAmount',
     'invoiceExcludingTaxAmount',
     'invoiceTotalAmount',
@@ -1658,21 +1659,22 @@ function renderLedgerTotals(records) {
     'paymentAmount'
   ]);
   const totals = Object.fromEntries([...amountKeys].map((key) => [key, 0]));
-  const splitKeys = new Set(['splitTaxAmount', 'splitExcludingTaxAmount']);
+  const trackedAmounts = new Set(['totalAmount', 'requestPaymentAmount', 'splitTaxAmount', 'splitExcludingTaxAmount']);
   hideMissingBills();
-  const missingSourceCodes = Object.fromEntries([...splitKeys].map((key) => [key, []]));
-  const invoiceCounts = Object.fromEntries([...splitKeys].map((key) => [key, 0]));
+  const missingSourceCodes = Object.fromEntries([...trackedAmounts].map((key) => [key, []]));
+  const invoiceCounts = Object.fromEntries([...trackedAmounts].map((key) => [key, 0]));
   for (const record of records) {
     const summary = buildSourceSummary(record);
     for (const key of amountKeys) {
+      if (key === 'requestPaymentAmount' && record.sourceType === 'ONLINE_MONTHLY_BILL') continue;
       const value = summary[key];
-      if (splitKeys.has(key) && (value == null || value === '' || !Number.isFinite(Number(value)))) {
+      if (trackedAmounts.has(key) && (value == null || value === '' || !Number.isFinite(Number(value)))) {
         missingSourceCodes[key].push(displaySourceCode(record));
         continue;
       }
       const amount = Number(value);
       if (Number.isFinite(amount)) totals[key] += amount;
-      if (splitKeys.has(key) && summary[`${key}Source`] === 'invoice') invoiceCounts[key] += 1;
+      if (trackedAmounts.has(key) && summary[`${key}Source`] === 'invoice') invoiceCounts[key] += 1;
     }
   }
   const cells = ledgerColumnDefinitions().map((column) => {
@@ -1795,7 +1797,7 @@ function ledgerSortValue(record, field) {
   const summary = buildSourceSummary(record);
   if (field === 'splitTaxAmount') return Number(summary.splitTaxAmount || 0);
   if (field === 'splitExcludingTaxAmount') return Number(summary.splitExcludingTaxAmount || 0);
-  if (field === 'departmentAttributionAmount') return Number(summary.departmentAttributionAmount || 0);
+  if (field === 'totalAmount') return Number(summary.totalAmount || 0);
   if (field === 'sourceCode') return String(displaySourceCode(record) || '');
   if (field === 'applicationDate') return Date.parse(summary.applicationDate || '') || 0;
   if (field === 'finalReviewDate') return Date.parse(summary.finalReviewDate || '') || 0;
@@ -1837,7 +1839,7 @@ function ledgerColumnDefinitions() {
     { key: 'employeeOpenBank', label: '开户银行' },
     { key: 'employeeAccountName', label: '账户名称' },
     { key: 'employeeBankAccount', label: '银行账号' },
-    { key: 'departmentAttributionAmount', label: '报销金额' },
+    { key: 'totalAmount', label: '报销金额' },
     { key: 'splitTaxAmount', label: '税额' },
     { key: 'splitExcludingTaxAmount', label: '不含税金额' },
     { key: 'expenseCategories', label: '费用类型' },
@@ -1958,7 +1960,7 @@ async function exportLedgerCsv() {
         expenseDepartment: summary.expenseDepartment,
         splitTaxAmount: formatSplitMoney(summary, 'splitTaxAmount'),
         splitExcludingTaxAmount: formatSplitMoney(summary, 'splitExcludingTaxAmount'),
-        departmentAttributionAmount: formatMoney(summary.departmentAttributionAmount),
+        totalAmount: formatOptionalMoney(summary.totalAmount),
         invoiceType: summary.invoiceType,
         invoiceCode: summary.invoiceCode,
         invoiceNumber: summary.invoiceNumber,
@@ -2008,11 +2010,11 @@ async function exportLedgerCsv() {
 
 function renderVoucherPreview(preview) {
   renderFinanceReview(preview);
-  document.querySelector('#previewBalanced').textContent = '已校验';
+  document.querySelector('#previewBalanced').textContent = preview.taxAmount == null ? '税额信息不完整' : '已校验';
   document.querySelector('#previewDebitTotal').textContent = formatMoney(preview.totalAmount);
-  document.querySelector('#previewCreditTotal').textContent = formatMoney(preview.excludingTaxAmount);
+  document.querySelector('#previewCreditTotal').textContent = formatOptionalMoney(preview.excludingTaxAmount) || '不完整';
   document.querySelector('#previewLineCount').textContent = preview.documentSummary.entryCount;
-  document.querySelector('#previewTaxTotal').textContent = formatMoney(preview.taxAmount);
+  document.querySelector('#previewTaxTotal').textContent = formatOptionalMoney(preview.taxAmount) || '不完整';
   voucherPreviewBody.innerHTML = `
     <table class="review-detail-table">
       <thead><tr><th>业务线</th><th>预订/退票/下单日期时间</th><th>申请人</th><th>申请部门</th><th>费用承担组织</th><th>出发地</th><th>目的地</th><th>交通类型</th><th>报销日期</th><th>企业支付金额</th><th>事由</th><th>费用承担部门</th><th>费用类别</th><th>用途</th><th>税额</th><th>不含税金额</th></tr></thead>
@@ -2032,8 +2034,8 @@ function renderVoucherPreview(preview) {
           <td>${escapeHtml(entry.expenseDepartmentName || entry.departmentNumber)}</td>
           <td>${escapeHtml(`${entry.expenseItemNumber} ${entry.expenseItemName}`)}</td>
           <td>${escapeHtml(entry.purpose)}</td>
-          <td class="amount">${formatMoney(entry.taxAmount)}</td>
-          <td class="amount">${formatMoney(entry.excludingTaxAmount)}</td>
+          <td class="amount">${formatOptionalMoney(entry.taxAmount)}</td>
+          <td class="amount">${formatOptionalMoney(entry.excludingTaxAmount)}</td>
         </tr>
       `).join('')}</tbody>
     </table>`;
@@ -2052,7 +2054,7 @@ function renderFinanceReview(preview) {
         <div><dt>部门</dt><dd>${escapeHtml(summary.department || '-')}</dd></div>
         <div><dt>金蝶单据</dt><dd>${escapeHtml(preview.documentSummary.formName)}（${escapeHtml(preview.documentSummary.formId)}）</dd></div>
         <div><dt>员工 / 部门</dt><dd>${escapeHtml(`${preview.documentSummary.employeeNumber} / ${preview.documentSummary.departmentNumber}`)}</dd></div>
-        <div><dt>报销金额</dt><dd>${formatMoney(preview.totalAmount)}（税额 ${formatMoney(preview.taxAmount)}）</dd></div>
+        <div><dt>报销金额</dt><dd>${formatMoney(preview.totalAmount)}（税额 ${formatOptionalMoney(preview.taxAmount) || '不完整'}）</dd></div>
       </dl>
     `;
     return;
@@ -2192,8 +2194,7 @@ function buildSourceSummary(record) {
     const data = parsed.data || {};
     const expenses = Array.isArray(data.expenses) ? data.expenses : [];
     const splitAmounts = fenbeitongSplitAmounts(expenses);
-    const isOfflineReimbursement = record.sourceType === 'OFFLINE_REIMBURSEMENT'
-      || data.source_kind !== 'ONLINE_MONTHLY_BILL';
+    const isOfflineReimbursement = (record.sourceType || data.source_kind) !== 'ONLINE_MONTHLY_BILL';
     const departmentAttributionAmount = Number(record.departmentAttributionAmount
       ?? record.totalAmount
       ?? splitAmounts.departmentAttributionAmount);
@@ -2207,6 +2208,8 @@ function buildSourceSummary(record) {
       ? splitAmounts.taxMappingComplete
       : record.taxMappingComplete !== false;
     const expense = record.ledgerExpense;
+    const totalAmount = expense ? expense.totalAmount : record.reimbursementAmount ?? record.totalAmount
+      ?? (isOfflineReimbursement ? null : departmentAttributionAmount);
     const taxMappingComplete = expense
       ? expense.taxMappingComplete
       : documentTaxMappingComplete;
@@ -2226,7 +2229,7 @@ function buildSourceSummary(record) {
       trafficType: record.sourceType === 'ONLINE_MONTHLY_BILL' ? record.trafficType || '' : '',
       purpose: expense?.purpose ?? record.purpose ?? '',
       expenseDepartment: expense?.expenseDepartment ?? record.expenseDepartment ?? '',
-      totalAmount: expense?.departmentAttributionAmount ?? departmentAttributionAmount,
+      totalAmount,
       splitTaxAmount: expense ? expense.splitTaxAmount : splitTaxAmount,
       splitExcludingTaxAmount: expense ? expense.splitExcludingTaxAmount : splitExcludingTaxAmount,
       splitTaxAmountSource: expense?.splitTaxAmountSource || splitAmounts.splitTaxAmountSource || '',
@@ -2244,7 +2247,7 @@ function buildSourceSummary(record) {
       invoiceExcludingTaxAmount: expense?.invoiceExcludingTaxAmount ?? null,
       invoiceTotalAmount: expense?.invoiceTotalAmount ?? null,
       requestOrganization: record.requestOrganizationName || record.requestOrganizationCode || '',
-      requestPaymentAmount: record.requestPaymentAmount,
+      requestPaymentAmount: isOfflineReimbursement ? totalAmount : record.requestPaymentAmount,
       sourceDocumentStatus: record.sourceDocumentStatus || '',
       expenseOrganization: record.expenseOrganizationName || record.expenseOrganizationCode || '',
       paymentAmount: record.paymentAmount,
@@ -2337,6 +2340,7 @@ function sourceLedgerExpense(expense) {
     splitTaxAmountSource: split.taxSource,
     splitExcludingTaxAmountSource: split.excludingTaxSource,
     taxMappingComplete: split.resolved,
+    totalAmount: sourceAmount(expense.total_amount),
     departmentAttributionAmount,
     startLocation: sourceLocationName(customFields.get('start_location')),
     arrivalLocation: sourceLocationName(customFields.get('arrival_location')),
@@ -2637,7 +2641,7 @@ function selectFirstRecord(records) {
 }
 
 function buildPreviewSummary(preview) {
-  return `费用报销单预览完成：报销金额 ${formatMoney(preview.totalAmount)}，税额 ${formatMoney(preview.taxAmount)}，明细 ${preview.documentSummary.entryCount} 条，状态为暂存。`;
+  return `费用报销单预览完成：报销金额 ${formatMoney(preview.totalAmount)}，税额 ${formatOptionalMoney(preview.taxAmount) || '不完整'}，明细 ${preview.documentSummary.entryCount} 条，状态为暂存。`;
 }
 
 function draftOnlyWarning(record) {
@@ -2712,13 +2716,18 @@ function show(value, summary = '') {
   showOperationFeedback(message, Boolean(value?.error));
 }
 
+function renderFeedbackMessage(message) {
+  const text = String(message ?? '');
+  const firstBreak = text.indexOf('\n');
+  feedbackSummary.textContent = firstBreak < 0 ? text : text.slice(0, firstBreak);
+  feedbackDetails.textContent = firstBreak < 0 ? '' : text.slice(firstBreak + 1);
+  feedbackSummary.scrollTop = 0;
+  feedbackDetails.scrollTop = 0;
+}
+
 function showOperationFeedback(message, isError = false) {
   if (!operationFeedback) return;
-  if (operationFeedbackMessage) {
-    operationFeedbackMessage.textContent = message;
-  } else {
-    operationFeedback.textContent = message;
-  }
+  renderFeedbackMessage(message);
   operationFeedback.hidden = false;
   operationFeedback.classList.toggle('error', isError);
   if (batchProgress) batchProgress.hidden = true;
@@ -2798,11 +2807,11 @@ function updateBatchProgress(progress, action) {
   const percent = total > 0 ? Math.round(completed / total * 100) : 0;
   operationFeedback.hidden = false;
   operationFeedback.classList.toggle('error', Boolean(progress.failureCount));
-  if (progress.error && operationFeedbackMessage) {
-    operationFeedbackMessage.textContent = `${action}进行中，请勿关闭或刷新页面。\n最近失败：\n${formatBatchFailureDetails([{
+  if (progress.error) {
+    renderFeedbackMessage(`${action}进行中，请勿关闭或刷新页面。\n最近失败：\n${formatBatchFailureDetails([{
       item: progress.item,
       error: progress.error
-    }])}`;
+    }])}`);
   }
   batchProgress.hidden = false;
   batchProgress.setAttribute('aria-valuenow', String(percent));
@@ -2912,6 +2921,12 @@ function formatSplitMoney(summary, field) {
 function renderSplitMoney(summary, field) {
   const text = formatSplitMoney(summary, field);
   const source = summary[`${field}Source`];
+  if (text && source === 'default') {
+    return `<span title="无关联发票，费用明细也未提供税额和不含税金额，按零税额处理">${text}<small class="ledger-amount-source">默认零税额</small></span>`;
+  }
+  if (text && source === 'calculated') {
+    return `<span title="按报销金额减税额计算">${text}<small class="ledger-amount-source">已计算</small></span>`;
+  }
   if (!text || !['invoice', 'mixed'].includes(source)) return text;
   return `<span title="包含分贝通发票原始金额，未按本次报销金额分摊">${text}<small class="ledger-amount-source">${source === 'mixed' ? '含发票金额' : '发票金额'}</small></span>`;
 }

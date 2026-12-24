@@ -1,3 +1,5 @@
+import { expenseDisplayAmounts, expenseSourceAmounts, sourceAmount } from '#offline-amounts';
+
 export function parseFenbeitongDetail(fixedJson) {
   let root;
   try {
@@ -76,7 +78,7 @@ export function parseFenbeitongDetail(fixedJson) {
     requestOrganizationName: organization.name,
     expenseOrganizationCode: organization.code,
     expenseOrganizationName: organization.name,
-    requestPaymentAmount: departmentAttributionAmount,
+    requestPaymentAmount: expenseTotalAmount,
     sourceDocumentStatus: reimbursementStatusText(data),
     businessLine: '',
     reimbursementMonth: sourceMonth(data),
@@ -345,16 +347,15 @@ function parseExpense(expense, index, invoiceIds) {
     }
     return parsed;
   });
-  const amount = money(expense.total_amount, `data.expenses[${index}].total_amount`);
+  const amount = sourceAmount(expense.total_amount);
+  if (amount === null) throw new Error(`data.expenses[${index}].total_amount must be numeric`);
   const departmentAttributionAmount = expenseDepartmentAttributionAmount(expense) ?? amount;
-  const directSplit = directExpenseSplitAmounts(expense);
-  const directSplitBalances = directSplit.resolved
-    && round(directSplit.taxAmount + directSplit.excludingTaxAmount) === amount;
-  const invoiceFallback = directSplit.resolved && !directSplitBalances
-    ? aggregateFullInvoiceSplit(invoices, amount)
-    : unresolvedSplit();
-  const effectiveSplit = directSplitBalances ? directSplit : invoiceFallback;
+  const directSplit = expenseSourceAmounts(expense);
+  const effectiveSplit = expenseDisplayAmounts(expense, directSplit);
   const splitComplete = effectiveSplit.resolved;
+  const defaultZeroTax = effectiveSplit.taxSource === 'default';
+  const calculatedNet = effectiveSplit.excludingTaxSource === 'calculated';
+  const usesInvoice = effectiveSplit.taxSource === 'invoice' || effectiveSplit.excludingTaxSource === 'invoice';
   const splitTaxAmount = splitComplete ? effectiveSplit.taxAmount : null;
   const splitExcludingTaxAmount = splitComplete ? effectiveSplit.excludingTaxAmount : null;
   const department = expenseAttributionDepartment(expense);
@@ -366,12 +367,17 @@ function parseExpense(expense, index, invoiceIds) {
     departmentAttributionAmount,
     splitTaxAmount,
     splitExcludingTaxAmount,
-    taxSplitProvided: splitComplete,
+    taxSplitProvided: splitComplete && !defaultZeroTax,
     taxMappingComplete: splitComplete,
-    taxSplitSource: effectiveSplit.source,
-    sourceSplitTaxAmount: directSplit.resolved ? directSplit.taxAmount : null,
-    sourceSplitExcludingTaxAmount: directSplit.resolved ? directSplit.excludingTaxAmount : null,
-    correctedInvalidSourceSplitFromInvoice: invoiceFallback.resolved,
+    taxSplitSource: !splitComplete ? 'FENBEITONG_SPLIT_FIELDS_MISSING'
+      : defaultZeroTax ? 'NO_INVOICE_ZERO_TAX'
+        : calculatedNet ? 'FENBEITONG_GROSS_MINUS_TAX'
+          : usesInvoice ? 'FENBEITONG_INVOICE_FALLBACK'
+            : 'FENBEITONG_DEDUCTIBLE_TAX_AND_UNTAXED_AMOUNT',
+    taxAmountSource: effectiveSplit.taxSource,
+    excludingTaxAmountSource: effectiveSplit.excludingTaxSource,
+    sourceSplitTaxAmount: directSplit.taxAmount,
+    sourceSplitExcludingTaxAmount: directSplit.excludingTaxAmount,
     reason: String(expense.reason || ''),
     purpose: String(expense.reason || ''),
     trafficType: '',
@@ -482,62 +488,6 @@ function invoiceSplitAmounts(invoice) {
     resolved: true,
     source: 'FENBEITONG_FULL_INVOICE_FIELDS'
   };
-}
-
-function aggregateFullInvoiceSplit(invoices, expenseAmount) {
-  if (invoices.length === 0 || invoices.some((invoice) => !invoice.taxSplitResolved)) {
-    return unresolvedSplit();
-  }
-  const usedAmount = round(invoices.reduce((sum, invoice) => sum + invoice.usedAmount, 0));
-  const taxAmount = round(invoices.reduce((sum, invoice) => sum + invoice.splitTaxAmount, 0));
-  const excludingTaxAmount = round(invoices.reduce(
-    (sum, invoice) => sum + invoice.splitExcludingTaxAmount,
-    0
-  ));
-  if (
-    usedAmount !== expenseAmount
-    || round(taxAmount + excludingTaxAmount) !== expenseAmount
-  ) {
-    return unresolvedSplit();
-  }
-  return {
-    taxAmount,
-    excludingTaxAmount,
-    resolved: true,
-    source: 'FENBEITONG_FULL_INVOICE_FIELDS_AFTER_INVALID_SPLIT'
-  };
-}
-
-function directExpenseSplitAmounts(expense) {
-  const fields = Array.isArray(expense?.cost_custom_fields) ? expense.cost_custom_fields : [];
-  const tax = explicitCustomAmount(
-    fields,
-    ['\u53ef\u62b5\u6263\u7a0e\u989d'],
-    ['deductible_tax']
-  );
-  const excludingTax = explicitCustomAmount(
-    fields,
-    ['\u672a\u7a0e\u91d1\u989d'],
-    ['untaxed_amount']
-  );
-  if (tax === null || excludingTax === null) {
-    return unresolvedSplit();
-  }
-  return {
-    taxAmount: tax,
-    excludingTaxAmount: excludingTax,
-    resolved: true,
-    source: 'FENBEITONG_DEDUCTIBLE_TAX_AND_UNTAXED_AMOUNT'
-  };
-}
-
-function explicitCustomAmount(fields, exactTitles, exactCodes) {
-  const field = fields.find((item) => {
-    const title = String(item?.title || item?.name || '').trim();
-    const code = String(item?.field_code || '').trim();
-    return exactTitles.includes(title) || exactCodes.includes(code);
-  });
-  return explicitNumber(field?.detail);
 }
 
 function explicitNumber(rawValue) {

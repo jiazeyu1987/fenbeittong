@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { expenseDisplayAmounts, sourceAmount } from '../src/expense-display-amounts.js';
 
-test('source expense values retain zero, signs and a mismatching reimbursement total', () => {
+test('zero expense tax takes priority, net is corrected to match gross', () => {
   const expense = {
     total_amount: 100,
     cost_custom_fields: [
@@ -12,40 +12,54 @@ test('source expense values retain zero, signs and a mismatching reimbursement t
     invoices: [{ tax_amount: 10, exclude_tax_amount: 90 }]
   };
   assert.deepEqual(expenseDisplayAmounts(expense), {
-    taxAmount: 0, excludingTaxAmount: -90,
-    taxSource: 'expense', excludingTaxSource: 'expense', resolved: true
+    taxAmount: 0, excludingTaxAmount: 100,
+    taxSource: 'expense', excludingTaxSource: 'calculated', resolved: true
   });
 });
 
-test('partial invoice use displays its exact returned amounts without proration', () => {
+test('partial invoice use preserves tax and corrects net', () => {
   assert.deepEqual(expenseDisplayAmounts({
     total_amount: 499,
     invoices: [{ total_amount: 540, used_amount: 499, tax_amount: 30.57,
       exclude_tax_amount: 509.43, deductible_tax: 0 }]
   }), {
-    taxAmount: 30.57, excludingTaxAmount: 509.43,
-    taxSource: 'invoice', excludingTaxSource: 'invoice', resolved: true
+    taxAmount: 30.57, excludingTaxAmount: 468.43,
+    taxSource: 'invoice', excludingTaxSource: 'calculated', resolved: true
   });
 });
 
-test('missing amounts do not hide the partner field or become zero or gross minus tax', () => {
+test('only derive the net when gross and tax are known', () => {
   assert.deepEqual(expenseDisplayAmounts({
     total_amount: 100,
     cost_custom_fields: [{ title: '税额', detail: '0' }]
   }), {
-    taxAmount: 0, excludingTaxAmount: null,
-    taxSource: 'expense', excludingTaxSource: '', resolved: false
-  });
-  assert.deepEqual(expenseDisplayAmounts({ total_amount: 770 }), {
-    taxAmount: null, excludingTaxAmount: null,
-    taxSource: '', excludingTaxSource: '', resolved: false
+    taxAmount: 0, excludingTaxAmount: 100,
+    taxSource: 'expense', excludingTaxSource: 'calculated', resolved: true
   });
   assert.deepEqual(expenseDisplayAmounts({
     total_amount: 100, invoices: [{ tax_amount: 10 }]
   }), {
-    taxAmount: 10, excludingTaxAmount: null,
-    taxSource: 'invoice', excludingTaxSource: '', resolved: false
+    taxAmount: 10, excludingTaxAmount: 90,
+    taxSource: 'invoice', excludingTaxSource: 'calculated', resolved: true
   });
+});
+
+test('default zero tax only for invoice-free expenses with both split fields absent', () => {
+  for (const expense of [{ total_amount: 770 }, { total_amount: 672, invoices: [] }]) {
+    assert.deepEqual(expenseDisplayAmounts(expense), {
+      taxAmount: 0, excludingTaxAmount: expense.total_amount,
+      taxSource: 'default', excludingTaxSource: 'calculated', resolved: true
+    });
+  }
+  for (const expense of [
+    { total_amount: '', invoices: [] },
+    { total_amount: 770, cost_custom_fields: [{ field_code: 'deductible_tax', detail: 'invalid' }] },
+    { total_amount: 770, cost_custom_fields: [{ field_code: 'invoice_info', detail: { invoiceList: [{}] } }] },
+    { total_amount: 770, invoices: [{ total_amount: 770 }] },
+    { total_amount: 770, cost_custom_fields: [{ field_code: 'untaxed_amount', detail: '750' }] }
+  ]) {
+    assert.equal(expenseDisplayAmounts(expense).resolved, false);
+  }
 });
 
 test('multiple invoices sum exact returned fields independently, never missing values', () => {

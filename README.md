@@ -12,7 +12,7 @@ Target contract:
 - Request/expense department: mapped Kingdee department
 - Detail entity: `FEntity`, one row per offline expense or online bill-order row
 - Transport subcategories `CI00801/02/04/05` map to Kingdee expense item `CI008`
-- Offline tax/excluding-tax values come from split fields; online values come only from the bill's reference deductible/non-deductible fields
+- Offline reimbursements use the expense amount and prefer expense tax over invoice tax. Missing or inconsistent net amounts use gross minus tax when tax is available. Online values come only from the bill's reference deductible/non-deductible fields
 - Blank cells in the approved mapping stay blank; the integration does not insert “未提供” placeholders or calculate missing online tax fields
 
 The workflow does not create `GL_VOUCHER` documents and does not query vouchers. After saving, it reads the returned `ER_ExpReimbursement` document only to verify the save target.

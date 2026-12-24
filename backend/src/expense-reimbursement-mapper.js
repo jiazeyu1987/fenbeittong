@@ -123,11 +123,12 @@ export function buildExpenseReimbursementPreview(input) {
   }));
   const totalAmount = round(entries.reduce((sum, entry) => sum + entry.FExpenseAmount, 0));
   const billTypeNumber = config.expenseReimbursementBillTypeNumber || 'FYBXD001_SYS';
-  const taxAmount = round(entries.reduce((sum, entry) => sum + (Number(entry.FTaxAmt) || 0), 0));
-  const excludingTaxAmount = round(mappedExpenses.reduce(
-    (sum, expense) => sum + (Number(expense.splitExcludingTaxAmount) || 0),
-    0
-  ));
+  // A partial sum would make a missing tax split look like a confirmed zero.
+  const completeSplits = entries.every((entry) => entry.FTaxAmt != null && entry.FTaxSubmitAmt != null);
+  const taxAmount = completeSplits
+    ? round(entries.reduce((sum, entry) => sum + entry.FTaxAmt, 0)) : null;
+  const excludingTaxAmount = completeSplits
+    ? round(mappedExpenses.reduce((sum, expense) => sum + expense.splitExcludingTaxAmount, 0)) : null;
   const requiresSourcePreservingValidationBypass = !hasCompleteEmployeeBankDetails || entries.some(
     (entry) => (
       !entry.F_PAEZ_Text
@@ -292,9 +293,8 @@ export function buildExpenseReimbursementPreview(input) {
     taxAmount: entry.FTaxAmt ?? null,
     taxRate: entry.FTaxRate ?? null,
     taxSplitSource: mappedExpenses[index].taxSplitSource || '',
-    correctedInvalidSourceSplitFromInvoice: Boolean(
-      mappedExpenses[index].correctedInvalidSourceSplitFromInvoice
-    ),
+    taxAmountSource: mappedExpenses[index].taxAmountSource || '',
+    excludingTaxAmountSource: mappedExpenses[index].excludingTaxAmountSource || '',
     sourceSplitTaxAmount: mappedExpenses[index].sourceSplitTaxAmount ?? null,
     sourceSplitExcludingTaxAmount: mappedExpenses[index].sourceSplitExcludingTaxAmount ?? null
   }));
@@ -384,7 +384,7 @@ function buildExpenseEntry({ config, document, documentDate, departmentNumber, c
     throw new Error(`金蝶费用项目映射缺失：${expense.categoryCode}/${expense.categoryName}`);
   }
   const amount = round(expense.amount);
-  const requestAmount = document.requestPaymentAmount === null ? 0 : round(expense.departmentAttributionAmount);
+  const requestAmount = document.requestPaymentAmount === null ? 0 : amount;
   const hasExactSplit = expense.splitTaxAmount !== null
     && expense.splitExcludingTaxAmount !== null;
   const taxAmount = hasExactSplit ? round(expense.splitTaxAmount) : null;
@@ -392,7 +392,8 @@ function buildExpenseEntry({ config, document, documentDate, departmentNumber, c
   // Untaxed fields follow each source detail, independently of the bill total.
   // A zero-gross change order can still carry a signed tax split; preserve it.
   const signedExcludingTaxAmount = hasExactSplit
-    ? amount === 0 ? excludingTaxAmount : Math.sign(amount) * Math.abs(excludingTaxAmount)
+    ? document.sourceKind === 'OFFLINE_REIMBURSEMENT' || amount === 0
+      ? excludingTaxAmount : Math.sign(amount) * Math.abs(excludingTaxAmount)
     : null;
   if (hasExactSplit && round(taxAmount + excludingTaxAmount) !== amount) {
     const error = new Error(
@@ -422,16 +423,12 @@ function buildExpenseEntry({ config, document, documentDate, departmentNumber, c
     // Kingdee only renders tax and net-of-tax columns for VAT invoice rows.
     // Fenbeitong invoice-backed expenses therefore use the VAT mode even
     // when an exempt/zero-rate invoice has a zero tax amount.
-    // When Fenbeitong does not return the dedicated deductible-tax and
-    // untaxed-amount fields, keep the ERP tax columns blank. Do not substitute
-    // invoice tax or derive values proportionally.
-    FInvoiceType: hasExactSplit ? '1' : '0',
+    // A zero-tax default alone does not make an invoice-free row a VAT invoice.
+    FInvoiceType: hasExactSplit && expense.taxAmountSource !== 'default' ? '1' : '0',
     // This account set displays FExpenseAmount as "报销金额" and
     // FTaxSubmitAmt as "费用金额".  The requested accounting mapping is:
     //   报销金额 = Fenbeitong gross reimbursement amount
     //   费用金额 = Fenbeitong excluding-tax amount
-    // Never derive an absent excluding-tax amount from the gross amount or
-    // invoice tax; omit it when Fenbeitong did not return the dedicated value.
     FExpenseAmount: amount,
     ...(hasExactSplit ? { FTaxSubmitAmt: signedExcludingTaxAmount } : {}),
     FExpSubmitAmount: amount,

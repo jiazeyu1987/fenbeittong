@@ -50,7 +50,7 @@ test('uses the Fenbeitong submission date as the offline application date', () =
   ]);
 });
 
-test('uses exact full-invoice values when Fenbeitong custom split fields do not balance', () => {
+test('recalculates net from the expense amount and its own tax', () => {
   const parsed = parseFenbeitongDetail(JSON.stringify({
     code: 0,
     data: {
@@ -103,9 +103,9 @@ test('uses exact full-invoice values when Fenbeitong custom split fields do not 
   assert.equal(parsed.expenses[0].splitExcludingTaxAmount, 46.31);
   assert.equal(
     parsed.expenses[0].taxSplitSource,
-    'FENBEITONG_FULL_INVOICE_FIELDS_AFTER_INVALID_SPLIT'
+    'FENBEITONG_GROSS_MINUS_TAX'
   );
-  assert.equal(parsed.expenses[0].correctedInvalidSourceSplitFromInvoice, true);
+  assert.equal(parsed.expenses[0].excludingTaxAmountSource, 'calculated');
   assert.equal(parsed.expenses[0].sourceSplitTaxAmount, 1.39);
   assert.equal(parsed.expenses[0].sourceSplitExcludingTaxAmount, 47.7);
   const invoice = parsed.expenses[0].invoices[0];
@@ -168,12 +168,12 @@ test('does not substitute deductible tax for a missing exact tax and net pair', 
     }
   }));
 
-  assert.equal(parsed.expenses[0].splitTaxAmount, null);
-  assert.equal(parsed.expenses[0].splitExcludingTaxAmount, null);
-  assert.equal(parsed.expenses[0].taxMappingComplete, false);
+  assert.equal(parsed.expenses[0].splitTaxAmount, 0);
+  assert.equal(parsed.expenses[0].splitExcludingTaxAmount, 455);
+  assert.equal(parsed.expenses[0].taxMappingComplete, true);
 });
 
-test('does not use generic tax fields in place of Fenbeitong deductible tax', () => {
+test('recognizes expense tax by title before falling back to invoice tax', () => {
   const parsed = parseFenbeitongDetail(JSON.stringify({
     code: 0,
     data: {
@@ -204,9 +204,9 @@ test('does not use generic tax fields in place of Fenbeitong deductible tax', ()
     }
   }));
 
-  assert.equal(parsed.expenses[0].splitTaxAmount, null);
-  assert.equal(parsed.expenses[0].splitExcludingTaxAmount, null);
-  assert.equal(parsed.expenses[0].taxMappingComplete, false);
+  assert.equal(parsed.expenses[0].splitTaxAmount, 11.8);
+  assert.equal(parsed.expenses[0].splitExcludingTaxAmount, 89.98);
+  assert.equal(parsed.expenses[0].taxMappingComplete, true);
 });
 
 test('uses Fenbeitong deductible tax and untaxed amount exactly', () => {
@@ -244,23 +244,21 @@ test('uses Fenbeitong deductible tax and untaxed amount exactly', () => {
   assert.equal(parsed.expenses[0].taxMappingComplete, true);
 });
 
-test('leaves partially used invoice splits empty even when an old override id is present', () => {
+test('keeps the invoice tax and recalculates partial-use net regardless of invoice id', () => {
   const cases = [
     {
       invoiceId: 'FID1251385483190845442942893798',
       expenseAmount: 101.78,
       invoiceAmount: 293.16,
       invoiceTax: 33.72,
-      expectedTax: 11.80,
-      expectedExcludingTax: 89.98
+      expectedExcludingTax: 68.06
     },
     {
       invoiceId: 'FID2305658563354705927713335813',
       expenseAmount: 207.04,
       invoiceAmount: 220,
       invoiceTax: 25.31,
-      expectedTax: 23.80,
-      expectedExcludingTax: 183.24
+      expectedExcludingTax: 181.73
     }
   ];
   for (const item of cases) {
@@ -296,9 +294,9 @@ test('leaves partially used invoice splits empty even when an old override id is
       }
     }));
 
-    assert.equal(parsed.expenses[0].splitTaxAmount, null);
-    assert.equal(parsed.expenses[0].splitExcludingTaxAmount, null);
-    assert.equal(parsed.expenses[0].taxMappingComplete, false);
+    assert.equal(parsed.expenses[0].splitTaxAmount, item.invoiceTax);
+    assert.equal(parsed.expenses[0].splitExcludingTaxAmount, item.expectedExcludingTax);
+    assert.equal(parsed.expenses[0].taxMappingComplete, true);
   }
 });
 
@@ -332,12 +330,12 @@ test('does not invent 1.01 and 99.99 when Fenbeitong only returns whole-invoice 
     }
   }));
 
-  assert.equal(parsed.expenses[0].splitTaxAmount, null);
-  assert.equal(parsed.expenses[0].splitExcludingTaxAmount, null);
-  assert.equal(parsed.expenses[0].taxMappingComplete, false);
+  assert.equal(parsed.expenses[0].splitTaxAmount, 3.9);
+  assert.equal(parsed.expenses[0].splitExcludingTaxAmount, 97.1);
+  assert.equal(parsed.expenses[0].taxMappingComplete, true);
 });
 
-test('leaves tax fields empty when deductible tax and untaxed amount are absent', () => {
+test('sums active invoice tax per expense when expense fields are missing', () => {
   const invoiceGroups = [
     [[394, 300, 0]],
     [[498, 498, 28.19]],
@@ -388,12 +386,15 @@ test('leaves tax fields empty when deductible tax and untaxed amount are absent'
   }));
 
   assert.equal(parsed.expenses.length, 16);
-  assert.ok(parsed.expenses.every((expense) => expense.splitTaxAmount === null));
-  assert.ok(parsed.expenses.every((expense) => expense.splitExcludingTaxAmount === null));
+  assert.deepEqual(parsed.expenses.map((e) => e.splitTaxAmount), [
+    0, 28.19, 0.8, 3.17, 0.19, 12.23, 4.53, 0.54, 5.66, 19.24, 7.87, 0.8, 0.74, 0.45, 1.11, 6.68
+  ]);
+  for (const e of parsed.expenses) {
+    assert.equal(Math.round((e.splitTaxAmount + e.splitExcludingTaxAmount) * 100), Math.round(e.amount * 100));
+  }
   assert.equal(parsed.totalAmount, 3188.76);
-  assert.equal(parsed.splitTaxAmount, null);
-  assert.equal(parsed.splitExcludingTaxAmount, null);
-  assert.equal(parsed.taxMappingComplete, false);
+  assert.equal(parsed.taxMappingComplete, true);
+  assert.equal(Math.round((parsed.splitTaxAmount + parsed.splitExcludingTaxAmount) * 100), 318876);
   assert.ok(parsed.expenses.every((expense) => expense.purpose === 'confirmed split row'));
   assert.ok(parsed.expenses.every((expense) => expense.trafficType === ''));
 });
@@ -427,13 +428,11 @@ test('never prorates whole-invoice tax when a partial-use split is missing', () 
     }
   }));
 
-  assert.equal(parsed.taxMappingComplete, false);
-  assert.equal(parsed.expenses[0].taxMappingComplete, false);
-  assert.equal(parsed.expenses[0].taxSplitSource, 'FENBEITONG_SPLIT_FIELDS_MISSING');
-  assert.equal(parsed.expenses[0].splitTaxAmount, null);
-  assert.equal(parsed.expenses[0].splitExcludingTaxAmount, null);
-  assert.equal(parsed.splitTaxAmount, null);
-  assert.equal(parsed.splitExcludingTaxAmount, null);
+  assert.equal(parsed.taxMappingComplete, true);
+  assert.equal(parsed.expenses[0].taxAmountSource, 'invoice');
+  assert.equal(parsed.expenses[0].taxSplitSource, 'FENBEITONG_GROSS_MINUS_TAX');
+  assert.equal(parsed.splitTaxAmount, 3.9);
+  assert.equal(parsed.splitExcludingTaxAmount, 97.1);
 });
 
 test('normalizes online route, purpose, traffic type and direct department fields', () => {

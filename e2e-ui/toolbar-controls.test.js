@@ -174,7 +174,7 @@ test('finance toolbar controls each produce observable E2E effects', async () =>
     await page.click('button[data-sort-field="sourceCode"]');
     assertSorted(await columnTexts(page, 'sourceCode'), 'desc');
 
-    await page.click('button[data-sort-field="departmentAttributionAmount"]');
+    await page.click('button[data-sort-field="totalAmount"]');
     assertNumberSorted(await amountValues(page), 'asc');
 
     await page.click('#columnSettingsButton');
@@ -217,6 +217,30 @@ test('finance toolbar controls each produce observable E2E effects', async () =>
     await page.click('#generateVoucherButton');
     await page.waitForFunction(() => document.querySelector('#resultSummary')?.textContent.includes('已生成 1 张，失败 1 张'));
     assert.match(await page.locator('#resultSummary').innerText(), /金蝶部门映射缺失：测试部门/);
+    const details = page.getByRole('region', { name: '操作明细' });
+    assert.match(await details.innerText(), /金蝶部门映射缺失：测试部门/);
+    const summary = page.locator('#operationFeedbackSummary');
+    assert.match(await summary.innerText(), /已生成 1 张，失败 1 张/);
+    const layout = await details.evaluate((box) => {
+      const row = box.textContent.split('\n').at(-1);
+      const fill = (count) => {
+        box.textContent = Array.from({ length: count }, (_, i) => `${i + 1}. ${row}`).join('\n');
+        return document.documentElement.scrollHeight;
+      };
+      const height = fill(40);
+      const longHeight = fill(308);
+      return { height, longHeight, visible: box.clientHeight, full: box.scrollHeight };
+    });
+    assert.equal(layout.height, layout.longHeight);
+    assert.ok(layout.visible > 0 && layout.visible <= 240 && layout.full > layout.visible);
+    await details.focus();
+    const summaryBefore = await summary.boundingBox();
+    await details.press('End');
+    await page.waitForFunction(() => {
+      const box = document.querySelector('#operationFeedbackDetails');
+      return box.scrollTop + box.clientHeight >= box.scrollHeight - 1;
+    });
+    assert.deepEqual(await summary.boundingBox(), summaryBefore);
     const partiallyPrepared = await fetchJson(processUrl);
     assert.ok(partiallyPrepared.data.some((record) =>
       record.sourceId === selectedSourceIds[1] && record.processStage === 'EXPENSE_REIMBURSEMENT_PREPARED'
@@ -232,6 +256,7 @@ test('finance toolbar controls each produce observable E2E effects', async () =>
     );
     await page.waitForFunction(() => document.querySelector('#operationFeedback')?.textContent.includes('已按员工和月份生成 2 张待保存费用报销单'));
     assert.match(await page.locator('#operationFeedback').innerText(), /已按员工和月份生成 2 张待保存费用报销单/);
+    assert.equal(await details.isHidden(), true);
     await waitForApiCondition(
       processUrl,
       (body) => body.data.filter((record) => record.processStage === 'EXPENSE_REIMBURSEMENT_PREPARED').length === 3
@@ -324,6 +349,7 @@ test('ledger totals include signed amounts across pages and identify missing tax
       departmentAttributionAmount: 30, splitTaxAmount: 2,
       splitExcludingTaxAmount: null, taxMappingComplete: false });
     await page.addInitScript(() => {
+      Object.defineProperty(window, 'showSaveFilePicker', { value: undefined });
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
         value: { writeText: async (value) => { window.copiedLedgerNumbers = value; } }
@@ -336,7 +362,7 @@ test('ledger totals include signed amounts across pages and identify missing tax
     await expectTotal(page, 'Total 28');
     const total = (key) => page.locator(`#sourceQueueTotals td[data-column-key="${key}"]`);
     assert.equal(await rowCount(page), 20);
-    assert.equal(await total('departmentAttributionAmount').innerText(), '2,745.00');
+    assert.equal(await total('totalAmount').innerText(), '2,745.00');
     assert.match(await total('splitTaxAmount').innerText(), /^247\.00\s*已知合计 · 缺1条$/);
     assert.match(await total('splitExcludingTaxAmount').innerText(), /^2,450\.00\s*已知合计 · 缺2条$/);
     assert.match(await total('splitTaxAmount').locator('span').getAttribute('title'), /仅合计已取得的金额/);
@@ -378,12 +404,11 @@ test('ledger totals include signed amounts across pages and identify missing tax
     assert.equal(await total('splitTaxAmount').innerText(), '0.00');
     assert.equal(await total('splitExcludingTaxAmount').innerText(), '0.00');
 
-    // Show returned invoice amounts even for partial use, preserve each fee
-    // field independently, and make the invoice source visible to the user.
-    const expenseRecord = (id, amount, customFields, invoices = []) => ({
+    const expenseRecord = (id, amount, customFields, invoices = [], attributed = amount) => ({
       sourceId: id, sourceCode: id, sourceType: 'OFFLINE_REIMBURSEMENT',
       fixedJson: JSON.stringify({ data: { expenses: [{
         id, total_amount: amount, cost_category: { code: 'OFFICE', name: '办公费' },
+        cost_attributions: [{ type: 1, details: [{ amount: attributed }] }],
         cost_custom_fields: customFields, invoices
       }] } })
     });
@@ -395,33 +420,76 @@ test('ledger totals include signed amounts across pages and identify missing tax
       expenseRecord('NO-INVOICE', 770, []),
       expenseRecord('NEGATIVE', -10, [{ field_code: 'deductible_tax', detail: '-1.1' },
         { field_code: 'untaxed_amount', detail: '-8.9' }]),
-      expenseRecord('INDEPENDENT', 100, [{ field_code: 'deductible_tax', detail: '0' }],
-        [{ tax_amount: 10, exclude_tax_amount: 90 }])
+      expenseRecord('CONFLICT', 147.27, [{ field_code: 'deductible_tax', detail: '0' },
+        { field_code: 'untaxed_amount', detail: '330.35' }],
+        [{ tax_amount: 10, exclude_tax_amount: 90 }], 330.35),
+      expenseRecord('OFFICE', 118, [], [{ tax_amount: 6.68, exclude_tax_amount: 111.32 }])
     );
     await page.goto(baseUrl);
-    await expectTotal(page, 'Total 6 ·');
+    await expectTotal(page, 'Total 7 ·');
     const row = (id) => page.locator('#sourceQueueBody tr').filter({ has: page.locator(`input[data-source-id="${id}"]`) });
     const cell = (id, key) => row(id).locator(`[data-column-key="${key}"]`);
     assert.match(await cell('PARTIAL', 'splitTaxAmount').innerText(), /^30\.57\s*发票金额$/);
-    assert.match(await cell('PARTIAL', 'splitExcludingTaxAmount').innerText(), /^509\.43\s*发票金额$/);
+    assert.match(await cell('PARTIAL', 'splitExcludingTaxAmount').innerText(), /^468\.43\s*已计算$/);
     assert.equal(await cell('TAX-ONLY', 'splitTaxAmount').innerText(), '0.00');
-    assert.equal(await cell('TAX-ONLY', 'splitExcludingTaxAmount').innerText(), '');
-    assert.equal(await cell('NO-INVOICE', 'splitTaxAmount').innerText(), '');
+    assert.match(await cell('TAX-ONLY', 'splitExcludingTaxAmount').innerText(), /^20\.00\s*已计算$/);
+    assert.match(await cell('NO-INVOICE', 'splitTaxAmount').innerText(), /^0\.00\s*默认零税额$/);
+    assert.match(await cell('NO-INVOICE', 'splitExcludingTaxAmount').innerText(), /^770\.00\s*已计算$/);
     assert.equal(await cell('NEGATIVE', 'splitTaxAmount').innerText(), '-1.10');
     assert.equal(await cell('NEGATIVE', 'splitExcludingTaxAmount').innerText(), '-8.90');
-    assert.equal(await cell('INDEPENDENT', 'splitTaxAmount').innerText(), '0.00');
-    assert.match(await cell('INDEPENDENT', 'splitExcludingTaxAmount').innerText(), /^90\.00\s*发票金额$/);
-    assert.match(await total('splitTaxAmount').innerText(), /^227\.58\s*已知合计 · 缺1条\s*含发票金额2条$/);
-    assert.match(await total('splitExcludingTaxAmount').innerText(), /^3,892\.42\s*已知合计 · 缺2条\s*含发票金额3条$/);
-    await missing('splitExcludingTaxAmount').hover();
-    assert.equal(await list.inputValue(), 'NO-INVOICE\nTAX-ONLY');
+    assert.equal(await cell('CONFLICT', 'totalAmount').innerText(), '147.27');
+    assert.equal(await cell('CONFLICT', 'splitTaxAmount').innerText(), '0.00');
+    assert.match(await cell('CONFLICT', 'splitExcludingTaxAmount').innerText(), /^147\.27\s*已计算$/);
+    assert.match(await cell('OFFICE', 'splitTaxAmount').innerText(), /^6\.68\s*发票金额$/);
+    assert.match(await cell('OFFICE', 'splitExcludingTaxAmount').innerText(), /^111\.32\s*发票金额$/);
+    assert.equal(await total('totalAmount').innerText(), '5,044.27');
+    assert.match(await total('splitTaxAmount').innerText(), /^234\.26\s*含发票金额3条$/);
+    assert.match(await total('splitExcludingTaxAmount').innerText(), /^4,810\.01\s*含发票金额2条$/);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#exportButton')]);
+    const csv = readFileSync(await download.path(), 'utf8');
+    assert.match(csv, /CONFLICT.*"147\.27","0\.00","147\.27"/);
+    assert.match(csv, /OFFICE.*"118\.00","6\.68","111\.32"/);
+    assert.match(csv, /NO-INVOICE.*"770\.00","0\.00","770\.00"/);
+    assert.equal(await missing('splitExcludingTaxAmount').count(), 0);
     await page.fill('#sourceSearchInput', 'TAX-ONLY');
     await page.click('#queryLedgerButton');
     await expectTotal(page, 'Total 1 ·');
     assert.equal(await panel.isVisible(), false);
     assert.equal(await missing('splitTaxAmount').count(), 0);
-    await missing('splitExcludingTaxAmount').hover();
-    assert.equal(await list.inputValue(), 'TAX-ONLY');
+    assert.equal(await missing('splitExcludingTaxAmount').count(), 0);
+
+    // A previously synchronized document can still have the old request total cached.
+    const amounts = [219.90, 222.51, 310.32, 147.27, 15, 154.67];
+    records.splice(0, records.length, {
+      sourceId: 'SIX', sourceCode: 'SIX', sourceType: 'OFFLINE_REIMBURSEMENT',
+      requestPaymentAmount: 1252.75, totalAmount: 1069.67, departmentAttributionAmount: 1252.75,
+      fixedJson: JSON.stringify({ data: { expenses: amounts.map((amount, i) => ({
+        id: 'FEE-' + i, total_amount: amount, cost_category: { code: 'TRAVEL' },
+        cost_attributions: [{ type: 1, details: [{ amount: i === 3 ? 330.35 : amount }] }]
+      })) } })
+    });
+    await page.goto(baseUrl);
+    await expectTotal(page, 'Total 6 ·');
+    assert.deepEqual(await columnTexts(page, 'requestPaymentAmount'), await columnTexts(page, 'totalAmount'));
+    assert.equal(await total('requestPaymentAmount').innerText(), '1,069.67');
+    const [sixDownload] = await Promise.all([page.waitForEvent('download'), page.click('#exportButton')]);
+    const [header, ...lines] = readFileSync(await sixDownload.path(), 'utf8').trim().split('\n');
+    const requestIndex = header.split('","').indexOf('申请退/付款金额');
+    assert.ok(requestIndex > 0);
+    assert.deepEqual(lines.map((line) => line.split('","')[requestIndex]).sort(),
+      amounts.map((amount) => amount.toFixed(2)).sort());
+
+    records.splice(0, records.length, expenseRecord('MISSING-GROSS', '', [], [], 330.35));
+    await page.goto(baseUrl);
+    await expectTotal(page, 'Total 1 ·');
+    assert.equal(await cell('MISSING-GROSS', 'totalAmount').innerText(), '');
+    assert.equal(await cell('MISSING-GROSS', 'requestPaymentAmount').innerText(), '');
+    assert.match(await total('requestPaymentAmount').innerText(), /^—\s*缺1条$/);
+    assert.match(await total('totalAmount').innerText(), /^—\s*缺1条$/);
+    const [missingDownload] = await Promise.all([page.waitForEvent('download'), page.click('#exportButton')]);
+    const missingCsv = readFileSync(await missingDownload.path(), 'utf8');
+    assert.match(missingCsv, /MISSING-GROSS/);
+    assert.doesNotMatch(missingCsv, /330\.35/);
   } finally {
     if (browser) await browser.close();
     await new Promise((resolve) => server.close(resolve));
@@ -788,7 +856,7 @@ async function columnTexts(page, key) {
 }
 
 async function amountValues(page) {
-  const values = await columnTexts(page, 'departmentAttributionAmount');
+  const values = await columnTexts(page, 'totalAmount');
   return values.map((value) => Number(value.replace(/,/g, '')));
 }
 

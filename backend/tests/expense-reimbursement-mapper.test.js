@@ -138,7 +138,7 @@ test('does not invent incomplete ERP employee bank details', () => {
   assert.equal(Object.hasOwn(model, 'FBankAccountT'), false);
 });
 
-test('uses exact full-invoice values when Fenbeitong split fields do not balance', () => {
+test('keeps expense tax over invoice tax and corrects a one-cent difference', () => {
   const config = buildMockTemplate();
   const source = JSON.parse(config.mockFixedJson);
   const deductibleTax = source.data.expenses[0].cost_custom_fields
@@ -150,13 +150,13 @@ test('uses exact full-invoice values when Fenbeitong split fields do not balance
     documentDate: '2026-01-26',
     config
   });
-  assert.equal(preview.payload.Model.FEntity[0].FTaxAmt, 6.11);
-  assert.equal(preview.payload.Model.FEntity[0].FTaxSubmitAmt, 101.89);
-  assert.equal(preview.payload.Model.FEntity[0].FLOCNOTAXAMOUNT, 101.89);
-  assert.equal(preview.expenseEntries[0].correctedInvalidSourceSplitFromInvoice, true);
+  assert.equal(preview.payload.Model.FEntity[0].FTaxAmt, 6.1);
+  assert.equal(preview.payload.Model.FEntity[0].FTaxSubmitAmt, 101.9);
+  assert.equal(preview.payload.Model.FEntity[0].FLOCNOTAXAMOUNT, 101.9);
+  assert.equal(preview.expenseEntries[0].excludingTaxAmountSource, 'calculated');
   assert.equal(
     preview.expenseEntries[0].taxSplitSource,
-    'FENBEITONG_FULL_INVOICE_FIELDS_AFTER_INVALID_SPLIT'
+    'FENBEITONG_GROSS_MINUS_TAX'
   );
   assert.equal(preview.expenseEntries[0].sourceSplitTaxAmount, 6.1);
   assert.equal(preview.expenseEntries[0].sourceSplitExcludingTaxAmount, 101.89);
@@ -676,6 +676,21 @@ test('constrains long courier addresses only in the Kingdee custom text fields',
   assert.equal(preview.expenseEntries[0].arrivalLocation, longAddress);
 });
 
+test('Puhui maps the technical department to R&D without changing other expense departments', () => {
+  const config = buildMockTemplate();
+  const source = JSON.parse(config.mockFixedJson);
+  const technical = { code: '9565056221672', name: '技术部' };
+  source.data.custom_controls = [{ field_code: 'apply_dept_or_project', detail: [technical] }];
+  source.data.expenses[0].cost_attributions = [{ type: 1, details: [{ ...technical, amount: 108 }] }];
+  source.data.expenses[1].cost_attributions = [{ type: 1, details: [{ name: '市场技术部', amount: 120 }] }];
+  const { Model } = buildExpenseReimbursementPreview({
+    config, tenantKey: 'puhui', documentDate: '2026-12-11', fixedJson: JSON.stringify(source)
+  }).payload;
+  assert.equal(Model.FRequestDeptID.FNumber, 'BM000008');
+  assert.equal(Model.FExpenseDeptID.FNumber, 'BM000008');
+  assert.deepEqual(Model.FEntity.map((entry) => entry.FExpenseDeptEntryID.FNumber), ['BM000008', 'BM000006']);
+});
+
 test('maps the expense department independently for each detail row', () => {
   const config = buildMockTemplate();
   config.departmentDetailNumberMappings = {
@@ -900,9 +915,73 @@ test('maps Fenbeitong team-building subcategories to the Kingdee team activity i
   assert.equal(preview.payload.Model.FEntity[0].FExpID.FNumber, 'FYXM13_SYS');
 });
 
-test('keeps missing Fenbeitong split fields blank without using invoice tax', () => {
+test('uses expense gross over attribution and supplements missing office tax from the invoice', () => {
   const config = buildMockTemplate();
   const source = JSON.parse(config.mockFixedJson);
+  const [travel, office] = source.data.expenses;
+  source.data.total_amount = source.data.payment_amount = 265.27;
+  travel.total_amount = 147.27;
+  travel.cost_attributions = [{ type: 1, details: [{ amount: 330.35 }] }];
+  travel.cost_custom_fields = [
+    { field_code: 'deductible_tax', detail: '0.00' },
+    { field_code: 'untaxed_amount', detail: '330.35' }
+  ];
+  office.total_amount = 118;
+  office.cost_custom_fields = [];
+  office.invoices = [{ id: 'OFFICE-INV', total_amount: 118, used_amount: 118,
+    tax_amount: 6.68, exclude_tax_amount: 111.32 }];
+  const preview = buildExpenseReimbursementPreview({ fixedJson: JSON.stringify(source), config });
+  const entries = preview.payload.Model.FEntity;
+  assert.equal(preview.totalAmount, 265.27);
+  assert.equal(preview.taxAmount, 6.68);
+  assert.equal(entries[0].FRequestAmount, 147.27);
+  assert.equal(preview.sourceSummary.requestPaymentAmount, 265.27);
+  assert.deepEqual(entries.map((e) => [
+    e.FExpenseAmount, e.FExpSubmitAmount, e.FTaxAmt, e.FTaxSubmitAmt, e.FLOCNOTAXAMOUNT, e.FInvoiceType
+  ]), [
+    [147.27, 147.27, 0, 147.27, 147.27, '1'],
+    [118, 118, 6.68, 111.32, 111.32, '1']
+  ]);
+  assert.equal(preview.expenseEntries[1].taxAmountSource, 'invoice');
+});
+
+test('offline request fields use six expense amounts even when department attribution and header differ', () => {
+  const config = buildMockTemplate();
+  const source = JSON.parse(config.mockFixedJson);
+  const amounts = [219.90, 222.51, 310.32, 147.27, 15, 154.67];
+  source.data.total_amount = 5633.84;
+  source.data.payment_amount = 1069.67;
+  source.data.expenses = amounts.map((amount, i) => {
+    const attributed = i === 3 ? 330.35 : amount;
+    return {
+      id: 'DETAIL-' + i,
+      cost_category: { code: 'TRAVEL' },
+      total_amount: amount,
+      cost_attributions: [{ type: 1, details: [{ amount: attributed }] }],
+      cost_custom_fields: [
+        { field_code: 'deductible_tax', detail: i === 4 ? 0.85 : 0 },
+        { field_code: 'untaxed_amount', detail: i === 4 ? 14.15 : attributed }
+      ]
+    };
+  });
+  const preview = buildExpenseReimbursementPreview({ fixedJson: JSON.stringify(source), config });
+  const model = preview.payload.Model;
+  assert.equal(preview.sourceSummary.requestPaymentAmount, 1069.67);
+  assert.equal(model.FRequestType, '1');
+  for (const field of ['FReqAmountSum', 'FLocReqAmountSum', 'FReqPayReFoundAmountSum', 'FExpAmountSum', 'FReqReimbAmountSum']) {
+    assert.equal(model[field], 1069.67, field);
+  }
+  for (const field of ['FRequestAmount', 'FReqSubmitAmount', 'FLocReqSubmitAmount', 'FExpenseAmount']) {
+    assert.deepEqual(model.FEntity.map((entry) => entry[field]), amounts, field);
+  }
+  assert.equal(model.FEntity[3].FTaxSubmitAmt, 147.27);
+  assert.equal(model.FEntity[4].FTaxSubmitAmt, 14.15);
+});
+
+test('writes zero tax and gross net to all Kingdee fields when no invoice or split is present', () => {
+  const config = buildMockTemplate();
+  const source = JSON.parse(config.mockFixedJson);
+  source.data.expenses[0].invoices = [];
   source.data.expenses[0].cost_custom_fields = source.data.expenses[0].cost_custom_fields
     .filter((field) => !['deductible_tax', 'untaxed_amount', 'date_of_expense'].includes(field.field_code));
 
@@ -914,11 +993,27 @@ test('keeps missing Fenbeitong split fields blank without using invoice tax', ()
 
   assert.equal(entry.FExpenseAmount, Number(source.data.expenses[0].total_amount));
   assert.equal(entry.FInvoiceType, '0');
-  assert.equal(Object.hasOwn(entry, 'FTaxAmt'), false);
-  assert.equal(Object.hasOwn(entry, 'FTaxSubmitAmt'), false);
-  assert.equal(Object.hasOwn(entry, 'FLOCNOTAXAMOUNT'), false);
-  assert.equal(Object.hasOwn(entry, 'F_ora_Decimal_qtr'), false);
+  assert.equal(entry.FTaxAmt, 0);
+  assert.equal(entry.FLOCTAXAMOUNT, 0);
+  assert.equal(entry.FTaxSubmitAmt, entry.FExpenseAmount);
+  assert.equal(entry.FLOCNOTAXAMOUNT, entry.FExpenseAmount);
+  assert.equal(entry.F_ora_Decimal_qtr, entry.FExpenseAmount);
   assert.equal(entry.F_PAEZ_Date, '');
-  assert.equal(preview.expenseEntries[0].taxAmount, null);
-  assert.equal(preview.expenseEntries[0].excludingTaxAmount, null);
+  assert.equal(preview.expenseEntries[0].taxSplitSource, 'NO_INVOICE_ZERO_TAX');
+  assert.equal(preview.expenseEntries[0].taxAmount, 0);
+  assert.equal(preview.expenseEntries[0].excludingTaxAmount, entry.FExpenseAmount);
+  assert.equal(preview.expenseEntries[1].taxAmount, 0);
+  assert.deepEqual(preview.taxSummary, { grossAmount: 228, taxAmount: 0, excludingTaxAmount: 228 });
+});
+
+test('rejects blank offline expenses before they can be dropped as zero or replaced by attribution', () => {
+  const config = buildMockTemplate();
+  const source = JSON.parse(config.mockFixedJson);
+  const expense = source.data.expenses[0];
+  expense.cost_attributions = [{ type: 1, details: [{ amount: 330.35 }] }];
+  for (const value of [null, undefined, '', ' ', false]) {
+    expense.total_amount = value;
+    assert.throws(() => buildExpenseReimbursementPreview({ fixedJson: JSON.stringify(source), config }),
+      /data\.expenses\[0\]\.total_amount must be numeric/);
+  }
 });

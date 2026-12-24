@@ -32,6 +32,28 @@ test('matches a payment bill only by exact employee, amount and forward date', (
   assert.equal(result.erpBankProcessingStatus, '银行交易成功');
 });
 
+test('matches offline payments by reimbursement gross when the department attribution differs', () => {
+  const record = processRecord({ employeeNumber: 'X012', amount: 330.35, date: '2026-12-01' });
+  const payload = JSON.parse(record.expenseReimbursementPayload);
+  Object.assign(payload.Model, { FExpAmountSum: 147.27, FReqReimbAmountSum: 147.27, FRequestType: '1' });
+  record.expenseReimbursementPayload = JSON.stringify(payload);
+  const bills = [330.35, 147.27].map((amount, i) => paymentBill({
+    id: String(i), billNumber: 'FKD' + i, employeeNumber: 'X012', amount, date: '2026-12-21'
+  }));
+  const [result] = matchPaymentBills([record], bills);
+  assert.equal(result.erpPaymentBillNumber, 'FKD1');
+  assert.equal(result.reimbursementAmount, 147.27);
+  assert.equal(matchPaymentBills([record], [bills[0]])[0].status, 'NO_ERP_PAYMENT_MATCH');
+
+  // Only legacy payloads without an expense total may use the request field.
+  delete payload.Model.FExpAmountSum;
+  record.expenseReimbursementPayload = JSON.stringify(payload);
+  assert.equal(matchPaymentBills([record], bills)[0].erpPaymentBillNumber, 'FKD1');
+  Object.assign(payload.Model, { FRequestType: '0', FReqAmountSum: 0 });
+  record.expenseReimbursementPayload = JSON.stringify(payload);
+  assert.equal(matchPaymentBills([record], bills)[0].status, 'NO_ERP_PAYMENT_MATCH');
+});
+
 test('does not update when more than one ERP payment bill can match', () => {
   const record = processRecord({ employeeNumber: 'X012', amount: 100, date: '2026-06-01' });
   const results = matchPaymentBills([record], [

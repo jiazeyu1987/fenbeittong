@@ -4,6 +4,9 @@
   "private": true,
   "description": "Fenbeitong reimbursement to Kingdee expense reimbursement integration.",
   "type": "module",
+  "imports": {
+    "#offline-amounts": "./frontend/src/expense-display-amounts.js"
+  },
   "scripts": {
     "start": "node server.js",
     "dev:backend": "node backend/src/server.js",

@@ -247,7 +247,7 @@ test('ledger fields follow the approved interface-field order everywhere', () =>
     'employeeOpenBank',
     'employeeAccountName',
     'employeeBankAccount',
-    'departmentAttributionAmount',
+    'totalAmount',
     'splitTaxAmount',
     'splitExcludingTaxAmount',
     'expenseCategories',
@@ -303,13 +303,13 @@ test('frontend uses fullscreen ledger table layout', () => {
   assert.match(html, /data-sort-field="sourceCode"/);
   assert.match(html, /data-sort-field="splitTaxAmount"/);
   assert.match(html, /data-sort-field="splitExcludingTaxAmount"/);
-  assert.match(html, /data-sort-field="departmentAttributionAmount"/);
+  assert.match(html, /data-sort-field="totalAmount"/);
   assert.match(html, /data-sort-field="time"/);
   assert.match(html, /data-column-key="operationPanel"/);
   assert.match(html, /id="selectAllRowsCheckbox"/);
   assert.match(html, /data-column-toggle="splitTaxAmount"/);
   assert.match(html, /data-column-toggle="splitExcludingTaxAmount"/);
-  assert.match(html, /data-column-toggle="departmentAttributionAmount"/);
+  assert.match(html, /data-column-toggle="totalAmount"/);
   assert.match(html, /data-column-toggle="requester"/);
   assert.doesNotMatch(html, /class="metric-grid"/);
   assert.doesNotMatch(html, /&#x7B2C;&#x4E09;&#x65B9;&#x5BFC;&#x5165;/);
@@ -376,7 +376,7 @@ test('ledger supports requester/source filters and filtered amount totals', () =
   for (const key of [
     'splitTaxAmount',
     'splitExcludingTaxAmount',
-    'departmentAttributionAmount',
+    'totalAmount',
     'requestPaymentAmount',
     'paymentAmount'
   ]) {
@@ -425,10 +425,10 @@ test('Fenbeitong columns use canonical synchronized business fields', () => {
   assert.match(html, /data-column-key="expenseDepartment">费用承担部门/);
   assert.match(html, /data-column-key="splitTaxAmount"[^>]*>[\s\S]*?税额/);
   assert.match(html, /data-column-key="splitExcludingTaxAmount"[^>]*>[\s\S]*?不含税金额/);
-  assert.match(html, /data-column-key="departmentAttributionAmount"[^>]*>[\s\S]*?报销金额/);
+  assert.match(html, /data-column-key="totalAmount"[^>]*>[\s\S]*?报销金额/);
   assert.match(html, /费用字段缺失时展示发票税额并标注来源/);
   assert.match(html, /费用字段缺失时展示发票不含税金额并标注来源/);
-  assert.match(html, /title="对应分贝通费用归属部门金额"/);
+  assert.match(html, /title="线下取分贝通费用明细的费用金额，线上取企业结算金额"/);
   assert.match(html, /data-column-key="applicationDate"[^>]*>[\s\S]*?提交日期/);
   assert.match(html, /data-column-key="finalReviewDate"[^>]*>[\s\S]*?终审日期/);
   assert.match(html, /data-column-key="time"[^>]*>[\s\S]*?费用发生日期/);

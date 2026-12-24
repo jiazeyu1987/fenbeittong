@@ -481,7 +481,7 @@ function normalizeSyncedDocument(document) {
     finalReviewDate: dateOnly(firstText(data.final_approve_time, data.final_approval_time, data.final_audit_time, data.audit_pass_time, data.complete_time, data.approve_time, data.approval_time, data.audit_time, data.last_approve_time)),
     totalAmount: legacy.totalAmount,
     departmentAttributionAmount: legacy.departmentAttributionAmount,
-    requestPaymentAmount: legacy.departmentAttributionAmount,
+    requestPaymentAmount: legacy.totalAmount,
     paymentAmount: numericAmount(data.payment_amount ?? legacy.departmentAttributionAmount),
     splitTaxAmount: legacy.splitTaxAmount,
     splitExcludingTaxAmount: legacy.splitExcludingTaxAmount,
@@ -692,11 +692,33 @@ function dateOnly(value) {
   return `${matched[1]}-${matched[2].padStart(2, '0')}-${matched[3].padStart(2, '0')}`;
 }
 
+function copySyncedDocument(record) {
+  const copy = structuredClone(record);
+  // Older snapshots stored department attribution in the payment request field.
+  if (copy.sourceType === 'OFFLINE_REIMBURSEMENT') {
+    copy.requestPaymentAmount = copy.reimbursementAmount ?? copy.totalAmount ?? null;
+    // Re-evaluate incomplete snapshots from before the invoice-free zero-tax rule.
+    if (copy.taxMappingComplete === false && copy.fixedJson) {
+      try {
+        const detail = parseFenbeitongDetail(copy.fixedJson);
+        if (detail.taxMappingComplete) {
+          copy.splitTaxAmount = detail.splitTaxAmount;
+          copy.splitExcludingTaxAmount = detail.splitExcludingTaxAmount;
+          copy.taxMappingComplete = true;
+        }
+      } catch {
+        // Keep legacy records without usable expense details visible as incomplete.
+      }
+    }
+  }
+  return copy;
+}
+
 export function findSyncedDocument(sourceId) {
   const state = loadState();
   const record = state.syncedDocuments[sourceId];
   if (!record || !isVisibleSyncedDocument(record)) return null;
-  return structuredClone(record);
+  return copySyncedDocument(record);
 }
 
 export function listSyncedDocuments() {
@@ -704,7 +726,7 @@ export function listSyncedDocuments() {
   return Object.values(state.syncedDocuments)
     .filter(isVisibleSyncedDocument)
     .sort((a, b) => b.updateTime.localeCompare(a.updateTime))
-    .map((record) => structuredClone(record));
+    .map(copySyncedDocument);
 }
 
 export function hasFenbeitongPaymentTime(document) {

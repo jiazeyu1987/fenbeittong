@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { buildConfigTemplate, buildMockTemplate } from '../src/mock-template.js';
 import { buildExpenseReimbursementPreview } from '../src/expense-reimbursement-mapper.js';
 import { resolveExpenseReimbursementInputForTest } from '../src/services/expense-reimbursement-workflow.js';
@@ -145,6 +145,7 @@ test('a synchronized real reimbursement uses the latest source data and mappings
 test('the release fills Puhui mappings in an older configuration without overwriting explicit settings', () => {
   resetRepository();
   const departments = {
+    '9565056221672': 'BM000008',
     '2433062989041': 'BM000131',
     '7619241770966': 'BM000006',
     '3206075902462': 'BM000003',
@@ -232,6 +233,26 @@ test('one monthly prepared record is associated with every source order', () => 
   assert.equal(findPreparedRecord('ORDER-SOURCE-2').sourceId, preview.sourceId);
 });
 
+test('recalculates incomplete offline snapshots without rewriting the original sync', () => {
+  resetRepository();
+  const source = JSON.parse(buildMockTemplate().mockFixedJson);
+  Object.assign(source.data.expenses[0], { invoices: [], cost_custom_fields: [] });
+  const { sourceId } = saveSyncedDocument(source);
+  const file = process.env.APP_DATA_DIR + '/state.json';
+  const state = JSON.parse(readFileSync(file, 'utf8'));
+  Object.assign(state.syncedDocuments[sourceId], {
+    taxMappingComplete: false, splitTaxAmount: null, splitExcludingTaxAmount: null
+  });
+  writeFileSync(file, JSON.stringify(state));
+  clearStateCacheForTest();
+  for (const updated of [findSyncedDocument(sourceId), listSyncedDocuments()[0]]) {
+    assert.equal(updated.taxMappingComplete, true);
+    assert.equal(updated.splitTaxAmount, 0);
+    assert.equal(updated.splitExcludingTaxAmount, 228);
+  }
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).syncedDocuments[sourceId].splitTaxAmount, null);
+});
+
 test('sync stores a Fenbeitong source record before ERP push', () => {
   resetRepository();
   const template = buildMockTemplate();
@@ -303,6 +324,10 @@ test('sync maps Fenbeitong payment, amount, submitter, expense type, and reimbur
   assert.equal(synced.splitTaxAmount, 6.11);
   assert.equal(synced.splitExcludingTaxAmount, 221.89);
   assert.equal(synced.departmentAttributionAmount, 186.38);
+  assert.equal(synced.paymentAmount, 999);
+  assert.equal(synced.requestPaymentAmount, 228);
+  assert.equal(findSyncedDocument(synced.sourceId).requestPaymentAmount, 228);
+  assert.equal(listSyncedDocuments()[0].requestPaymentAmount, 228);
   assert.equal(synced.requesterName, '提交人甲');
   assert.equal(synced.requesterCode, 'SUBMIT-001');
   assert.equal(synced.departmentName, '财务部');
