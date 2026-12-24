@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { AppError } from './errors.js';
 import { parseFenbeitongDetail } from './fenbeitong-detail.js';
 import { getKingdeeBusinessLineField } from './config.js';
 import { applySubmissionDateField } from './kingdee-submission-date.js';
@@ -104,7 +105,10 @@ export function buildExpenseReimbursementPreview(input) {
     || round(expense.splitTaxAmount) !== 0
     || round(expense.splitExcludingTaxAmount) !== 0
   ));
-  const entries = mappedExpenses.map((expense) => ({
+  const expenseDates = document.sourceKind === 'OFFLINE_REIMBURSEMENT'
+    ? offlineExpenseDates(mappedExpenses, input.sourceCodeValue || document.reimbursementCode)
+    : mappedExpenses.map((expense) => expense.expenseDate);
+  const entries = mappedExpenses.map((expense, index) => ({
     ...buildExpenseEntry({
       config,
       document,
@@ -112,6 +116,7 @@ export function buildExpenseReimbursementPreview(input) {
       departmentNumber: overrideDepartment || resolveExpenseDepartmentNumber(config, document, expense),
       currencyNumber,
       exchangeRate,
+      expenseDate: expenseDates[index],
       expense
     }),
     // The desktop client's lower payment panel belongs to the current entry.
@@ -377,7 +382,30 @@ export function buildExpenseReimbursementPreview(input) {
   };
 }
 
-function buildExpenseEntry({ config, document, documentDate, departmentNumber, currencyNumber, exchangeRate, expense }) {
+function offlineExpenseDates(expenses, sourceCode) {
+  // Only original expense dates can supply a neighbour. Never propagate a fallback.
+  const dated = expenses.flatMap((expense, index) => expense.expenseDate ? [index] : []);
+  let cursor = 0;
+  return expenses.map((expense, index) => {
+    if (dated[cursor] === index) {
+      cursor += 1;
+      return expense.expenseDate;
+    }
+    const invoice = expense.invoices.find((item) => item.issuedDate);
+    if (invoice) return invoice.issuedDate;
+    const previous = dated[cursor - 1];
+    const next = dated[cursor];
+    if (previous !== undefined && (next === undefined || index - previous <= next - index)) {
+      return expenses[previous].expenseDate;
+    }
+    if (next !== undefined) return expenses[next].expenseDate;
+    throw new AppError('FENBEITONG_EXPENSE_DATE_MISSING',
+      `报销单 ${sourceCode} 的明细 ${expense.id} 缺少有效的报销日期和开票日期，同单也无可用报销日期，已停止传输，请人工处理。`,
+      422, { sourceCode, expenseId: expense.id });
+  });
+}
+
+function buildExpenseEntry({ config, document, documentDate, departmentNumber, currencyNumber, exchangeRate, expense, expenseDate }) {
   const expenseItemNumber = KINGDEE_EXPENSE_ITEM_NUMBERS[expense.categoryCode]
     || config.expenseItemNumberMappings?.[expense.categoryCode];
   if (!expenseItemNumber) {
@@ -446,10 +474,7 @@ function buildExpenseEntry({ config, document, documentDate, departmentNumber, c
     FOriginalCurrencyId: numberReference(currencyNumber),
     FOriginalAmount: amount,
     FOriginalExRate: exchangeRate,
-    // This custom field is the Fenbeitong expense-occurrence date. Do not
-    // replace a missing value with the reimbursement submission/application
-    // date because those dates have different accounting meaning.
-    F_PAEZ_Date: expense.expenseDate || '',
+    F_PAEZ_Date: expenseDate || '',
     // The account set's custom route columns are nvarchar(50). Fenbeitong may
     // return a full courier street address longer than that. Keep the complete
     // source value in the synchronized document and constrain only the ERP

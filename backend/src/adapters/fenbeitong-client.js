@@ -1519,6 +1519,7 @@ function buildMockReimbursements(baseDocument, count) {
         cost_category: { code: primaryCategory[0], name: primaryCategory[1] },
         total_amount: primaryAmount.toFixed(2),
         reason: `${primaryCategory[1]}报销`,
+        cost_custom_fields: [{ field_code: 'date_of_expense', detail: formatMockTime(created) }],
         invoices: [
           {
             id: `INV-${pad(sequence)}-01`,

@@ -29,6 +29,7 @@
         "total_amount": "108.00",
         "reason": "Mock travel expense",
         "cost_custom_fields": [
+          { "field_code": "date_of_expense", "detail": "2026-07-08" },
           { "field_code": "deductible_tax", "title": "可抵扣税额", "detail": "6.11" },
           { "field_code": "untaxed_amount", "title": "未税金额", "detail": "101.89" }
         ],
@@ -42,6 +43,7 @@
         "total_amount": "120.00",
         "reason": "Mock office expense",
         "cost_custom_fields": [
+          { "field_code": "date_of_expense", "detail": "2026-07-09" },
           { "field_code": "deductible_tax", "title": "可抵扣税额", "detail": "0.00" },
           { "field_code": "untaxed_amount", "title": "未税金额", "detail": "120.00" }
         ],

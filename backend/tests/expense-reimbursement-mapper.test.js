@@ -923,6 +923,7 @@ test('uses expense gross over attribution and supplements missing office tax fro
   travel.total_amount = 147.27;
   travel.cost_attributions = [{ type: 1, details: [{ amount: 330.35 }] }];
   travel.cost_custom_fields = [
+    { field_code: 'date_of_expense', detail: '2026-07-08' },
     { field_code: 'deductible_tax', detail: '0.00' },
     { field_code: 'untaxed_amount', detail: '330.35' }
   ];
@@ -959,6 +960,7 @@ test('offline request fields use six expense amounts even when department attrib
       total_amount: amount,
       cost_attributions: [{ type: 1, details: [{ amount: attributed }] }],
       cost_custom_fields: [
+        { field_code: 'date_of_expense', detail: '2026-07-08' },
         { field_code: 'deductible_tax', detail: i === 4 ? 0.85 : 0 },
         { field_code: 'untaxed_amount', detail: i === 4 ? 14.15 : attributed }
       ]
@@ -998,12 +1000,69 @@ test('writes zero tax and gross net to all Kingdee fields when no invoice or spl
   assert.equal(entry.FTaxSubmitAmt, entry.FExpenseAmount);
   assert.equal(entry.FLOCNOTAXAMOUNT, entry.FExpenseAmount);
   assert.equal(entry.F_ora_Decimal_qtr, entry.FExpenseAmount);
-  assert.equal(entry.F_PAEZ_Date, '');
+  assert.equal(entry.F_PAEZ_Date, '2026-07-09');
   assert.equal(preview.expenseEntries[0].taxSplitSource, 'NO_INVOICE_ZERO_TAX');
   assert.equal(preview.expenseEntries[0].taxAmount, 0);
   assert.equal(preview.expenseEntries[0].excludingTaxAmount, entry.FExpenseAmount);
   assert.equal(preview.expenseEntries[1].taxAmount, 0);
   assert.deepEqual(preview.taxSummary, { grossAmount: 228, taxAmount: 0, excludingTaxAmount: 228 });
+});
+
+test('offline Kingdee dates use the row, its first valid invoice, then the nearest original expense date', () => {
+  const config = buildMockTemplate();
+  const source = JSON.parse(config.mockFixedJson);
+  const row = (id, date, ...issued) => ({
+    id, total_amount: 1, cost_category: { code: 'OFFICE' },
+    cost_custom_fields: [{ field_code: 'date_of_expense', detail: date }],
+    invoices: issued.map((issued_time, i) => ({ id: `${id}-${i}`, issued_time }))
+  });
+  source.data.expenses = [
+    row('before', ''),
+    row('both', '2026-08-01 12:00:00', '2026-07-01'),
+    row('invoice', '2026-02-30', '', '2026-08-17', '2026-08-18'),
+    row('tie', ''),
+    row('closer-to-next', ''),
+    row('next', '2026/8/5'),
+    row('after', '')
+  ];
+  source.data.total_amount = source.data.payment_amount = source.data.expenses.length;
+  const preview = buildExpenseReimbursementPreview({ fixedJson: JSON.stringify(source), config });
+  const expected = ['2026-08-01', '2026-08-01', '2026-08-17', '2026-08-01',
+    '2026-08-05', '2026-08-05', '2026-08-05'];
+  assert.deepEqual(preview.payload.Model.FEntity.map((entry) => entry.F_PAEZ_Date), expected);
+  assert.deepEqual(preview.expenseEntries.map((entry) => entry.expenseDate), expected);
+  assert.equal(preview.payload.Model.FDate, '2026-07-11');
+});
+
+test('invalid date prefixes and placeholder dates fall back to the matching invoice detail', () => {
+  const config = buildMockTemplate();
+  const source = JSON.parse(config.mockFixedJson);
+  const [travel, office] = source.data.expenses;
+  travel.cost_custom_fields.find((field) => field.field_code === 'date_of_expense').detail = '2026-08-177';
+  travel.invoices[0].issued_time = '0000-00-00';
+  travel.cost_custom_fields.push({ field_code: 'invoice_info', detail: { invoiceList: [
+    { fbInvId: 'OTHER', issuedDate: '2026-08-16' },
+    { fbInvId: travel.invoices[0].id, issuedDate: '2026-08-17T00:00:00+08:00' }
+  ] } });
+  office.cost_custom_fields.find((field) => field.field_code === 'date_of_expense').detail = '2026-08-18';
+  const preview = buildExpenseReimbursementPreview({ fixedJson: JSON.stringify(source), config });
+  assert.deepEqual(preview.expenseEntries.map((entry) => entry.expenseDate), ['2026-08-17', '2026-08-18']);
+  assert.equal(preview.payload.Model.FEntity[0].FTaxAmt, 6.11);
+  assert.equal(preview.payload.Model.FEntity[0].FTaxSubmitAmt, 101.89);
+});
+
+test('an invoice date cannot supply another row or be replaced by the application date', () => {
+  const config = buildMockTemplate();
+  const source = JSON.parse(config.mockFixedJson);
+  for (const expense of source.data.expenses) {
+    expense.cost_custom_fields = expense.cost_custom_fields.filter((field) => field.field_code !== 'date_of_expense');
+  }
+  source.data.expenses[0].invoices[0].issued_time = '2026-08-17';
+  assert.throws(() => buildExpenseReimbursementPreview({
+    fixedJson: JSON.stringify(source), config, sourceCodeValue: 'SYNC-BX-001'
+  }), {
+    code: 'FENBEITONG_EXPENSE_DATE_MISSING', statusCode: 422, message: /SYNC-BX-001.*EXP-002.*人工处理/
+  });
 });
 
 test('rejects blank offline expenses before they can be dropped as zero or replaced by attribution', () => {

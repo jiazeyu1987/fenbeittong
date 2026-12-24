@@ -310,6 +310,15 @@ function confirmedSplit(totalAmount, taxAmount, source) {
   };
 }
 
+function offlineDetailDate(value) {
+  // Keep the source calendar day, including when the timestamp has a time zone.
+  const match = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?=$|[ T]\d{1,2}:)/.exec(String(value || '').trim());
+  if (!match || match[1] === '0000') return '';
+  const day = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+  const date = new Date(day);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day ? day : '';
+}
+
 function parseExpense(expense, index, invoiceIds) {
   const invoiceDetails = expenseInvoiceDetailMap(expense);
   const invoices = (Array.isArray(expense.invoices) ? expense.invoices : []).map((invoice, invoiceIndex) => {
@@ -322,7 +331,7 @@ function parseExpense(expense, index, invoiceIds) {
       typeName: firstText(detail.invTypeName, invoice.invoice_type_name, invoice.type_name, invoice.type),
       code: firstText(invoice.code, detail.invCode),
       number: firstText(invoice.number, detail.invNo),
-      issuedDate: dateOnly(firstText(invoice.issued_time, detail.issuedDate)),
+      issuedDate: offlineDetailDate(invoice.issued_time) || offlineDetailDate(detail.issuedDate),
       sellerName: firstText(invoice.seller_name, detail.seller, detail.invTitle),
       sellerTaxNumber: firstText(invoice.seller_tax_code, detail.sellerTaxNum),
       buyerName: firstText(invoice.buyer_name, detail.buyer),
@@ -384,7 +393,7 @@ function parseExpense(expense, index, invoiceIds) {
     businessLine: '',
     attributionDepartmentCode: department.code,
     attributionDepartmentName: department.name,
-    expenseDate: customFieldText(expense, 'date_of_expense').slice(0, 10),
+    expenseDate: offlineDetailDate(customFieldText(expense, 'date_of_expense')),
     startLocation: customLocationName(expense, 'start_location'),
     arrivalLocation: customLocationName(expense, 'arrival_location'),
     invoices,

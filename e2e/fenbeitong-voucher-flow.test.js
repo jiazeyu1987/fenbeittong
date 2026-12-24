@@ -99,6 +99,15 @@ test('user path previews and saves a Kingdee expense reimbursement', async () =>
     assert.equal(schedulerRunBody.data.sync.batch.status, 'SUCCESS');
     assert.equal(schedulerRunBody.data.sync.records[0].processStage, 'SYNCED');
 
+    const undated = JSON.parse(syncBody.data.records[0].fixedJson);
+    for (const expense of undated.data.expenses) expense.cost_custom_fields = [];
+    const blocked = await postJson(`${baseUrl}/api/fenbeitong-expense-reimbursement/save-erp`, {
+      sourceId, config: template, fixedJson: JSON.stringify(undated)
+    });
+    assert.equal(blocked.success, false);
+    assert.equal(blocked.error.code, 'FENBEITONG_EXPENSE_DATE_MISSING');
+    assert.match(blocked.error.message, /MOCK-BX-001.*人工处理/);
+
     const pushBody = await postJson(`${baseUrl}/api/fenbeitong-expense-reimbursement/save-erp`, {
       sourceId,
       documentDate: template.mockDocumentDate,
@@ -281,6 +290,7 @@ function stubKingdeeFetch() {
       savedFid = nextFid++;
       assert.equal(payload.Model.FOrgID.FNumber, '886');
       assert.ok(payload.Model.FEntity.length >= 2);
+      assert.deepEqual(payload.Model.FEntity.map((entry) => entry.F_PAEZ_Date), ['2026-07-01', '2026-07-01']);
       return new Response(JSON.stringify({
         Result: {
           Id: String(savedFid),

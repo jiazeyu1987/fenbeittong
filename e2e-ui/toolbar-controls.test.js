@@ -443,20 +443,41 @@ test('ledger totals include signed amounts across pages and identify missing tax
     assert.match(await cell('OFFICE', 'splitTaxAmount').innerText(), /^6\.68\s*发票金额$/);
     assert.match(await cell('OFFICE', 'splitExcludingTaxAmount').innerText(), /^111\.32\s*发票金额$/);
     assert.equal(await total('totalAmount').innerText(), '5,044.27');
-    assert.match(await total('splitTaxAmount').innerText(), /^234\.26\s*含发票金额3条$/);
-    assert.match(await total('splitExcludingTaxAmount').innerText(), /^4,810\.01\s*含发票金额2条$/);
+    assert.match(await total('splitTaxAmount').innerText(), /^-1\.10\s*已排除发票金额3条$/);
+    assert.match(await total('splitExcludingTaxAmount').innerText(), /^1,396\.80\s*已排除发票金额2条$/);
     const [download] = await Promise.all([page.waitForEvent('download'), page.click('#exportButton')]);
     const csv = readFileSync(await download.path(), 'utf8');
     assert.match(csv, /CONFLICT.*"147\.27","0\.00","147\.27"/);
     assert.match(csv, /OFFICE.*"118\.00","6\.68","111\.32"/);
     assert.match(csv, /NO-INVOICE.*"770\.00","0\.00","770\.00"/);
     assert.equal(await missing('splitExcludingTaxAmount').count(), 0);
+    await page.fill('#sourceSearchInput', 'PARTIAL');
+    await page.click('#queryLedgerButton');
+    await expectTotal(page, 'Total 1 ·');
+    assert.match(await total('splitTaxAmount').innerText(), /^0\.00\s*已排除发票金额1条$/);
+    assert.equal(await total('splitExcludingTaxAmount').innerText(), '468.43');
+    assert.equal(await total('totalAmount').innerText(), '499.00');
     await page.fill('#sourceSearchInput', 'TAX-ONLY');
     await page.click('#queryLedgerButton');
     await expectTotal(page, 'Total 1 ·');
     assert.equal(await panel.isVisible(), false);
     assert.equal(await missing('splitTaxAmount').count(), 0);
     assert.equal(await missing('splitExcludingTaxAmount').count(), 0);
+
+    // Invoice-only values and genuinely missing amounts must remain distinct.
+    records.splice(0, records.length,
+      expenseRecord('INVOICE-A', 118, [], [{ tax_amount: 6.68, exclude_tax_amount: 111.32 }]),
+      expenseRecord('INVOICE-B', 154.74, [], [{ tax_amount: 6.44, exclude_tax_amount: 148.30 }]),
+      expenseRecord('ABSENT', 70, [], [{ total_amount: 70 }]));
+    await page.goto(baseUrl);
+    await expectTotal(page, 'Total 3 ·');
+    for (const key of ['splitTaxAmount', 'splitExcludingTaxAmount']) {
+      assert.match(await total(key).innerText(), /^—\s*缺1条\s*已排除发票金额2条$/);
+      await missing(key).hover();
+      assert.equal(await list.inputValue(), 'ABSENT');
+    }
+    assert.equal(await total('invoiceTaxAmount').innerText(), '13.12');
+    assert.equal(await total('invoiceExcludingTaxAmount').innerText(), '259.62');
 
     // A previously synchronized document can still have the old request total cached.
     const amounts = [219.90, 222.51, 310.32, 147.27, 15, 154.67];

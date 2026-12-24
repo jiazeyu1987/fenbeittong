@@ -34,7 +34,7 @@ export const interfaceFieldCatalog = [
   row('线下', '费用自定义字段：可抵扣税额（deductible_tax）', '税额', 'FTaxAmt / FLOCTAXAMOUNT', '优先取费用明细税额，明确为零时保留零。无关联发票且税额和不含税金额均为空时，税额取零，不含税金额取报销金额'),
   row('线下', '费用自定义字段：未税金额', '不含税金额', 'FLOCNOTAXAMOUNT / 账套自定义不含税金额（如有）', '以费用金额减税额校验'),
   row('线下', 'invoices[].tax_amount / exclude_tax_amount', '税额、不含税金额（发票补充）', 'FTaxAmt / FTaxSubmitAmt', '费用字段缺失时取关联发票补充，多张发票按字段汇总，金额不符时保留税额并重算不含税金额'),
-  row('线下', 'data.expenses[].cost_custom_fields[date_of_expense]', '费用发生日期', 'F_PAEZ_Date', '直接取费用发生日期'),
+  row('线下', 'data.expenses[].cost_custom_fields[date_of_expense]', '费用发生日期', 'F_PAEZ_Date', '优先取本行报销日期，其次取本行开票日期，再取同单最近的原始报销日期（等距取上一条）。均无有效日期时停止传输并提示人工处理。'),
   row('线下', 'data.expenses[].cost_custom_fields[start_location]', '出发地', 'F_PAEZ_Text', '最长写入50字符'),
   row('线下', 'data.expenses[].cost_custom_fields[arrival_location]', '目的地', 'F_ora_Text', '最长写入50字符'),
   row('线下', 'data.expenses[].reason', '用途', 'FRemark', '费用明细用途'),
