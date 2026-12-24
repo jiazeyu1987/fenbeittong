@@ -1662,15 +1662,11 @@ function renderLedgerTotals(records) {
   const trackedAmounts = new Set(['totalAmount', 'requestPaymentAmount', 'splitTaxAmount', 'splitExcludingTaxAmount']);
   hideMissingBills();
   const missingSourceCodes = Object.fromEntries([...trackedAmounts].map((key) => [key, []]));
-  const excludedInvoices = { splitTaxAmount: 0, splitExcludingTaxAmount: 0 };
+  const invoiceCounts = Object.fromEntries([...trackedAmounts].map((key) => [key, 0]));
   for (const record of records) {
     const summary = buildSourceSummary(record);
     for (const key of amountKeys) {
       if (key === 'requestPaymentAmount' && record.sourceType === 'ONLINE_MONTHLY_BILL') continue;
-      if (Object.hasOwn(excludedInvoices, key) && summary[`${key}Source`] === 'invoice') {
-        excludedInvoices[key] += 1;
-        continue;
-      }
       const value = summary[key];
       if (trackedAmounts.has(key) && (value == null || value === '' || !Number.isFinite(Number(value)))) {
         missingSourceCodes[key].push(displaySourceCode(record));
@@ -1678,19 +1674,19 @@ function renderLedgerTotals(records) {
       }
       const amount = Number(value);
       if (Number.isFinite(amount)) totals[key] += amount;
+      if (trackedAmounts.has(key) && summary[`${key}Source`] === 'invoice') invoiceCounts[key] += 1;
     }
   }
   const cells = ledgerColumnDefinitions().map((column) => {
     let content = amountKeys.has(column.key) ? formatMoney(roundMoney(totals[column.key])) : '';
     const missingCount = missingSourceCodes[column.key]?.length || 0;
     if (missingCount) {
-      const hasKnownAmount = missingCount + (excludedInvoices[column.key] || 0) < records.length;
-      const knownTotal = hasKnownAmount ? content : '—';
+      const knownTotal = missingCount < records.length ? content : '—';
       content = `<span title="当前筛选结果中有${missingCount}条缺少${column.label}，仅合计已取得的金额">${knownTotal}</span>
         <button type="button" class="ledger-total-incomplete" aria-controls="missingBillPanel" aria-expanded="false"
-          aria-label="查看缺少${column.label}的${missingCount}条明细单号" data-label="${column.label}">${hasKnownAmount ? '已知合计 · ' : ''}缺${missingCount}条</button>`;
+          aria-label="查看缺少${column.label}的${missingCount}条明细单号" data-label="${column.label}">${missingCount < records.length ? '已知合计 · ' : ''}缺${missingCount}条</button>`;
     }
-    if (excludedInvoices[column.key]) content += `<small class="ledger-amount-source">已排除发票金额${excludedInvoices[column.key]}条</small>`;
+    if (invoiceCounts[column.key]) content += `<small class="ledger-amount-source">含发票金额${invoiceCounts[column.key]}条</small>`;
     return renderLedgerCell(column.key, content, amountKeys.has(column.key) ? 'amount' : '');
   }).join('');
   sourceQueueTotals.innerHTML = `
